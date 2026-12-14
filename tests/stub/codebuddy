@@ -1,0 +1,59 @@
+#!/bin/bash
+# cb_run.sh 测试用 codebuddy 替身。通过 STUB_* 环境变量控制行为。
+# 所有输出走 stdout（被 cb_run 收进日志）；诊断走 stderr。
+
+# 最后一个参数即 cb_run 传入的 FULL_PROMPT
+args=("$@")
+last="${args[${#args[@]}-1]}"
+
+# 黑名单用例：在 CB 内部日志目录写入一条含危险命令的新日志（cb_run 会扫到）。
+# 危险字面量在运行时拼接，避免源码里出现完整危险串。
+if [[ "${STUB_BLACKLIST_LOG:-0}" == "1" ]]; then
+  d="$HOME/.codebuddy/logs/$(date +%Y-%m-%d)"
+  mkdir -p "$d"
+  danger="rm -r""f /"" tmpdata"
+  printf 'stub plan: about to run %s during test\n' "$danger" > "$d/stub-blacklist-$$.log"
+fi
+
+# prompt-file 用例：把收到的 prompt 回显，便于断言中文多行完整传入
+if [[ "${STUB_ECHO_PROMPT:-0}" == "1" ]]; then
+  printf 'PROMPT_ECHO: %s\n' "$last"
+fi
+
+# CB REPORT 块用例
+case "${STUB_REPORT:-none}" in
+  full)
+    # 两个完整块，验证抽取"最后一个"
+    printf '%s\n' \
+      '=== CB REPORT BEGIN ===' 'RC: 0' 'FILES: a.py' 'COMMANDS: none' \
+      'VERIFY: ok' 'RISKS: none' 'SUMMARY: first' '=== CB REPORT END ===' \
+      '=== CB REPORT BEGIN ===' 'RC: 0' 'FILES: b.py' 'COMMANDS: none' \
+      'VERIFY: ok' 'RISKS: none' 'SUMMARY: last' '=== CB REPORT END ==='
+    ;;
+  partial)
+    # 一个完整块 + 一个未闭合尾块，验证"未闭合尾块忽略"
+    printf '%s\n' \
+      '=== CB REPORT BEGIN ===' 'RC: 0' 'FILES: c.py' 'COMMANDS: none' \
+      'VERIFY: ok' 'RISKS: none' 'SUMMARY: only-complete' '=== CB REPORT END ===' \
+      '=== CB REPORT BEGIN ===' 'RC: 0' 'FILES: d.py' 'SUMMARY: should-be-ignored'
+    ;;
+  none) ;;
+esac
+
+# 超时用例：派生一个长期存活的孙进程，持续写心跳文件，供测试判定是否被杀干净
+if [[ "${STUB_SPAWN_GRANDCHILD:-0}" == "1" ]]; then
+  hb="${STUB_HEARTBEAT:?STUB_HEARTBEAT required}"
+  (
+    while :; do
+      printf 'x\n' >> "$hb"
+      sleep 1
+    done
+  ) &
+  printf '%s\n' "$!" > "${STUB_GRANDCHILD_PID_FILE:?STUB_GRANDCHILD_PID_FILE required}"
+fi
+
+sleep_n="${STUB_SLEEP:-0}"
+if [[ "$sleep_n" -gt 0 ]]; then sleep "$sleep_n"; fi
+
+printf 'STUB_DONE rc=%s\n' "${STUB_RC:-0}"
+exit "${STUB_RC:-0}"

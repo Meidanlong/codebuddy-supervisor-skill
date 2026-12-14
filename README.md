@@ -40,6 +40,29 @@ CodeBuddy CLI 支持灵活配置底层模型（与 `SKILL.md` 模型表、`refer
 
 详细档位与倍率见 [`references/models.md`](references/models.md)。
 
+## cb_run.sh 参数与日志
+
+`scripts/cb_run.sh --plan/--exec "<任务>"` 默认把全量输出落盘，stdout 仍照常显示全量输出。
+
+| 参数 | 作用 |
+|---|---|
+| `--session-id <名>` | 复用业务方向 session（见 SKILL.md「Session 管理」）。 |
+| `--log-file <路径>` | 自定义日志路径；默认 `~/.codebuddy/runs/<YYYY-MM-DD>/<HHMMSS>-<session\|nosession>.log`。 |
+| `--extract <标记>` | 抽取模式：stdout 只输出最后一个 `=== <标记> BEGIN ===` … `=== <标记> END ===` 完整块 + 2 行元信息（rc/elapsed/lines、log 路径）；未闭合尾块忽略。 |
+| `--report` | 等价于 `--extract "CB REPORT"`；与 `--extract` 互斥。 |
+| `--timeout <秒>` | 超时杀进程组（优先 setsid，缺失走 python3 `os.setsid`，都不可用则降级并 WARN），退出码 92。 |
+| `--prompt-file <文件>` | 从文件读任务描述（支持中文多行），与位置任务描述互斥。 |
+
+退出码（优先级 **92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0**）：`0` 正常；`2` 参数错误；`3` 黑名单命中；`92` 超时；`93` 显式抽取且 CB 退出码 0 但缺闭合块；其余非零码原样透传 CB。`--exec` 注入的 8 行 CB REPORT 约定仅提示，不带 `--extract/--report` 时缺块不判失败。完成后原子写 `<日志>.done`，供外部阻塞等待/判定、替代轮询 stdout。
+
+**日志安全**：`~/.codebuddy/runs` 目录 700、文件 600，不进任何 git。日志**可能含凭证、命令、路径等敏感信息，脚本不自动清理**，按需手动清理：
+
+```bash
+find ~/.codebuddy/runs -mtime +7 -delete
+```
+
+本地回归：`/bin/bash tests/run.sh` 用 `tests/stub/codebuddy` 隔离 HOME/PATH/端口/模型/凭证，不触碰真实 CLI。
+
 ## 快速开始
 
 1. **安装 CodeBuddy**：安装 CodeBuddy CLI 并完成登录。
@@ -55,12 +78,16 @@ doubao-supervises-codebuddy/
 ├── SKILL.md              # 豆包侧技能定义（含三层协作 / 三步审核法 / 经验沉淀闭环）
 ├── README.md             # 本文件
 ├── scripts/
-│   ├── cb_run.sh         # 调用 CodeBuddy CLI 的封装脚本（内置动态选型）
+│   ├── cb_run.sh         # 调用 CodeBuddy CLI 的封装脚本（动态选型 + 落盘/抽取/超时）
 │   ├── pick_model.sh     # 动态选型：取最低倍率档，按天缓存到 .cache/model
 │   └── fetch_pricing.sh  # 抓取官方定价页、抽取价格关键词
+├── tests/
+│   ├── run.sh            # 回归测试（9 组用例，隔离环境）
+│   └── stub/codebuddy    # CLI 替身，隔离真实凭证与 CLI
 └── references/
     ├── models.md         # 模型档位与成本参考（不写死价格）
-    └── lessons-learned.md# 踩坑与验证过的做法（持续沉淀）
+    ├── lessons-learned.md# 踩坑与验证过的做法（持续沉淀）
+    └── sessions.md       # 业务方向 → session 名映射（本地维护，gitignore）
 ```
 
 ## License

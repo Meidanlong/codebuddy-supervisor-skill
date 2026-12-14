@@ -2,14 +2,32 @@
 # cb_run.sh — 以"监督者模式"调用 CodeBuddy CLI
 #
 # 用法:
-#   cb_run.sh --plan   "任务描述" [cwd] [model] [--session-id 名称]   # 只出方案，不写文件不跑命令
-#   cb_run.sh --exec   "任务描述" [cwd] [model] [--session-id 名称]   # 真正执行
+#   cb_run.sh --plan   "任务描述" [cwd] [model] [--session-id 名称] [选项]
+#   cb_run.sh --exec   "任务描述" [cwd] [model] [--session-id 名称] [选项]
+#   cb_run.sh --exec --prompt-file <文件> [--session-id 名称] [选项]
 #   cb_run.sh --help
 #
 # 选项:
-#   --session-id <名称>  透传 CodeBuddy 的 --session-id，保持会话连续性；
+#   --session-id <名称>   透传 CodeBuddy 的 --session-id，保持会话连续性；
 #                        会话名按业务方向取，沿用 references/sessions.md 映射表；
 #                        不提供则该参数省略（向后兼容）。
+#   --log-file <路径>     自定义日志落盘路径（默认见下方"日志"）。
+#   --extract <标记>      抽取模式：stdout 只输出最后一个完整块 + 2 行元信息；
+#                        块形如 "=== <标记> BEGIN ===" 到 "=== <标记> END ==="，
+#                        未闭合的尾块忽略；与 --report 互斥。
+#   --report              等价于 --extract "CB REPORT"；与 --extract 互斥。
+#   --timeout <秒>        超过 N 秒杀进程组并返回 92；0/省略表示不限时。
+#   --prompt-file <文件>  从文件读取任务描述（支持中文多行）；
+#                        与位置任务描述互斥（此时 cwd/model 用 CB_CWD/CB_MODEL 传）。
+#
+# 日志（默认）:
+#   ~/.codebuddy/runs/<YYYY-MM-DD>/<HHMMSS>-<session|nosession>.log
+#   目录 700、文件 600；不进任何 git。旧调用仍在 stdout 看到全量输出，同时多一份日志。
+#   --extract/--report 时 stdout 只给最后一个完整块 + 两行元信息：
+#     第 1 行 rc=<CB退出码> elapsed=<秒> lines=<行数>
+#     第 2 行 log=<日志绝对路径>
+#   完成后原子写 <日志>.done（rc/elapsed/lines），供外部阻塞等待/判定，替代轮询 stdout。
+#   日志可能含敏感信息，不自动清理；定期手动清理（见 README）。
 #
 # 默认值:
 #   cwd   = ~/workspace
@@ -33,22 +51,34 @@
 #
 # ===USAGE-END===
 #
-# 退出码:
-#   0  正常完成
-#   2  参数错误
-#   3  执行后扫描到黑名单命令（即使命令跑成功了也要报警）
+# 退出码（优先级：92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0）:
+#   0       正常完成
+#   2       参数错误（未知参数 / 互斥参数 / 缺文件 / 未指定模式等）
+#   3       执行后扫描 ~/.codebuddy/logs 新增日志命中黑名单命令（即使 CB 跑成功也报警）
+#   92      --timeout 超时（已杀进程组）
+#   93      --extract/--report 且 CB 退出码 0，但找不到任何闭合块（未闭合尾块忽略）
+#   <CB码>  CB 非零退出码优先透传，覆盖 3 与 93
+#   --help 返回 0（正常退出）；上述 2 仅用于参数错误
+#
+# 兼容性: bash 3.2（用 PIPESTATUS/数组展开守卫；不依赖 mapfile/timeout/setsid）
 
 set -uo pipefail
 
 MODE=""
 PROMPT=""
+PROMPT_FILE=""
 CWD="${CB_CWD:-$HOME/workspace}"
 MODEL="${CB_MODEL:-}"
 SESSION_ID=""
+LOG_FILE_OPT=""
+EXTRACT_TAG=""
+REPORT_OPT=0
+TIMEOUT_SECS=""
+USAGE_EXIT=2   # --help 显式置 0；其余 usage 调用（参数错误）保持 2
 
 usage() {
   awk 'NR>1 && /^# ===USAGE-END===/ {exit} NR>1' "$0"
-  exit 2
+  exit "$USAGE_EXIT"
 }
 
 # ---- 本机适配：node 来源 ----
@@ -107,13 +137,79 @@ pick_port() {
   return 1
 }
 
+# ---- 抽取：取日志里最后一个"完整"块；未闭合尾块忽略 ----
+extract_last_block() {
+  local log="$1" tag="$2"
+  local begin="=== $tag BEGIN ===" end="=== $tag END ==="
+  local line t cur="" result="" in_block=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    t="${line#"${line%%[![:space:]]*}"}"   # ltrim
+    t="${t%"${t##*[![:space:]]}"}"         # rtrim
+    if [[ "$t" == "$begin" ]]; then
+      cur="$line"; in_block=1
+    elif [[ "$t" == "$end" && $in_block -eq 1 ]]; then
+      cur="$cur"$'\n'"$line"
+      result="$cur"; cur=""; in_block=0
+    elif [[ $in_block -eq 1 ]]; then
+      cur="$cur"$'\n'"$line"
+    fi
+  done < "$log"
+  printf '%s' "$result"
+}
+
+# ---- .done 原子写：临时文件 + mv，外部可靠判定"已完成" ----
+write_done() {
+  local rc="$1" el="$2" ln="$3"
+  local t="${LOG_FILE}.done.tmp.$$"
+  printf 'rc=%s elapsed=%ss lines=%s\n' "$rc" "$el" "$ln" > "$t" 2>/dev/null || return 0
+  chmod 600 "$t" 2>/dev/null || true
+  mv -f "$t" "${LOG_FILE}.done" 2>/dev/null || true
+}
+
+# ---- 杀 CB 进程组（超时用）；PGROUP_MODE=new 时负 PID 即组号 ----
+kill_cb_group() {
+  if [[ "$PGROUP_MODE" == "new" ]]; then
+    kill -TERM "-${CB_PID}" 2>/dev/null || true
+    sleep 1
+    kill -KILL "-${CB_PID}" 2>/dev/null || true
+  else
+    kill -TERM "$CB_PID" 2>/dev/null || true
+    sleep 1
+    kill -KILL "$CB_PID" 2>/dev/null || true
+  fi
+}
+
+# ---- 参数解析 ----
 POSITIONAL=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --plan)  MODE="plan";  shift ;;
-    --exec)  MODE="exec";  shift ;;
-    --session-id) SESSION_ID="$2"; shift 2 ;;
-    -h|--help) usage ;;
+    --plan)
+      [[ -n "$MODE" ]] && { echo "--plan 与 --exec 互斥" >&2; usage; }
+      MODE="plan"; shift ;;
+    --exec)
+      [[ -n "$MODE" ]] && { echo "--plan 与 --exec 互斥" >&2; usage; }
+      MODE="exec"; shift ;;
+    --session-id)
+      [[ $# -ge 2 ]] || { echo "--session-id 缺少取值" >&2; usage; }
+      SESSION_ID="$2"; shift 2 ;;
+    --log-file)
+      [[ $# -ge 2 ]] || { echo "--log-file 缺少取值" >&2; usage; }
+      LOG_FILE_OPT="$2"; shift 2 ;;
+    --extract)
+      [[ $# -ge 2 ]] || { echo "--extract 缺少取值" >&2; usage; }
+      [[ "$REPORT_OPT" == "1" ]] && { echo "--extract 与 --report 互斥" >&2; usage; }
+      EXTRACT_TAG="$2"; shift 2 ;;
+    --report)
+      [[ -n "$EXTRACT_TAG" ]] && { echo "--extract 与 --report 互斥" >&2; usage; }
+      REPORT_OPT=1; EXTRACT_TAG="CB REPORT"; shift ;;
+    --timeout)
+      [[ $# -ge 2 ]] || { echo "--timeout 缺少取值" >&2; usage; }
+      [[ "$2" =~ ^[0-9]+$ ]] || { echo "--timeout 必须是非负整数秒" >&2; usage; }
+      TIMEOUT_SECS="$2"; shift 2 ;;
+    --prompt-file)
+      [[ $# -ge 2 ]] || { echo "--prompt-file 缺少取值" >&2; usage; }
+      PROMPT_FILE="$2"; shift 2 ;;
+    -h|--help) USAGE_EXIT=0; usage ;;
     --) shift; while [[ $# -gt 0 ]]; do POSITIONAL+=("$1"); shift; done; break ;;
     -*) echo "未知参数: $1" >&2; usage ;;
     *)  POSITIONAL+=("$1"); shift ;;
@@ -121,7 +217,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -z "$MODE" ]] && { echo "必须指定 --plan 或 --exec" >&2; usage; }
-PROMPT="${POSITIONAL[0]:-}"
+
+if [[ -n "$PROMPT_FILE" ]]; then
+  [[ ${#POSITIONAL[@]} -ge 1 ]] && { echo "--prompt-file 与位置任务描述互斥（cwd/model 请用 CB_CWD/CB_MODEL）" >&2; usage; }
+  [[ -f "$PROMPT_FILE" ]] || { echo "prompt-file 不存在: $PROMPT_FILE" >&2; usage; }
+  PROMPT="$(cat "$PROMPT_FILE")"
+else
+  PROMPT="${POSITIONAL[0]:-}"
+fi
 [[ ${#POSITIONAL[@]} -ge 2 ]] && CWD="${POSITIONAL[1]}"
 [[ ${#POSITIONAL[@]} -ge 3 ]] && MODEL="${POSITIONAL[2]}"
 [[ -z "$PROMPT" ]] && { echo "缺少任务描述" >&2; usage; }
@@ -157,6 +260,16 @@ else
 - 如果任务本身的交付物就是 .md 文档（如 README、设计文档），可以写。
 - 遇到不确定的需求点，不要硬拍板，打屏输出疑问并停下，等用户澄清。
 - 完成后打屏输出：改了哪些文件、跑了哪些命令、验证结果如何。
+
+【完成后按以下 8 行 CB REPORT 约定打屏输出（仅提示、不写文件；缺块默认不影响退出码）】
+=== CB REPORT BEGIN ===
+RC: <0=成功，非0=失败>
+FILES: <改动文件，逗号分隔；无则 none>
+COMMANDS: <关键命令，分号分隔；无则 none>
+VERIFY: <验证方式与结果>
+RISKS: <遗留风险；无则 none>
+SUMMARY: <一句话总结>
+=== CB REPORT END ===
 EOF
 )"
   FULL_PROMPT="$INSTRUCTION
@@ -200,9 +313,26 @@ fi
 MODEL_ARGS=()
 [[ -n "$MODEL" ]] && MODEL_ARGS=(--model "$MODEL")
 
-echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=${PICKED_PORT:-<default>} auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?')" >&2
+# ---- 日志落盘路径（默认 runs 目录，不进 git；自定义路径只改文件权限）----
+if [[ -n "$LOG_FILE_OPT" ]]; then
+  LOG_FILE="$LOG_FILE_OPT"
+  _log_dir="$(dirname "$LOG_FILE")"
+  [[ "$_log_dir" != "." ]] && mkdir -p "$_log_dir"
+else
+  RUN_DIR="$HOME/.codebuddy/runs/$(date +%Y-%m-%d)"
+  mkdir -p "$RUN_DIR" && chmod 700 "$RUN_DIR" 2>/dev/null || true
+  # 追加 -<pid> 避免同秒同 session 两次调用覆盖；.done 由 LOG_FILE 派生，同名同步
+  LOG_FILE="$RUN_DIR/$(date +%H%M%S)-${SESSION_ID:-nosession}-$$.log"
+fi
+if ! : > "$LOG_FILE" 2>/dev/null; then
+  echo "[cb_run] 无法创建日志文件: $LOG_FILE" >&2
+  exit 2
+fi
+chmod 600 "$LOG_FILE" 2>/dev/null || true
 
-# 记录执行前日志目录状态，执行后只扫描新增日志
+echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=${PICKED_PORT:-<default>} auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?') log=$LOG_FILE extract=${EXTRACT_TAG:-<off>} timeout=${TIMEOUT_SECS:-<none>}" >&2
+
+# 记录执行前日志目录状态，执行后只扫描新增日志（仍基于 ~/.codebuddy/logs，与 runs 日志分离）
 LOG_DIR="$HOME/.codebuddy/logs/$(date +%Y-%m-%d)"
 mkdir -p "$LOG_DIR"
 BEFORE_FILES=$(ls -1 "$LOG_DIR" 2>/dev/null | sort)
@@ -211,17 +341,57 @@ BEFORE_FILES=$(ls -1 "$LOG_DIR" 2>/dev/null | sort)
 SESSION_ARGS=()
 [[ -n "$SESSION_ID" ]] && SESSION_ARGS=(--session-id "$SESSION_ID")
 
-codebuddy -p \
+CB_CMD=(codebuddy -p \
   --output-format text \
   "${PORT_ARGS[@]+"${PORT_ARGS[@]}"}" \
   "${PERM_ARGS[@]}" \
   --autocompact auto \
   "${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"}" \
   "${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"}" \
-  "$FULL_PROMPT"
-CB_EXIT=$?
+  "$FULL_PROMPT")
 
-# 执行后扫描新增日志，找黑名单关键词
+# ---- 进程组：优先 setsid，缺失用 python3 os.setsid trampoline，都不可用则降级普通启动并 WARN ----
+HAVE_SETSID=0
+command -v setsid >/dev/null 2>&1 && HAVE_SETSID=1
+PY_BIN="$(command -v python3 2>/dev/null || true)"
+if [[ "$HAVE_SETSID" == "1" ]]; then
+  LAUNCH_MODE="setsid"; PGROUP_MODE="new"
+elif [[ -n "$PY_BIN" ]]; then
+  LAUNCH_MODE="py"; PGROUP_MODE="new"
+else
+  LAUNCH_MODE="plain"; PGROUP_MODE="old"
+  echo "[cb_run] WARN: setsid 与 python3 均不可用，无法建独立进程组；--timeout 仅杀主进程，孙进程可能残留" >&2
+fi
+
+START_TS=$(date +%s)
+(
+  case "$LAUNCH_MODE" in
+    setsid) exec setsid "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
+    py)     exec "$PY_BIN" -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
+    *)      exec "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
+  esac
+) > "$LOG_FILE" &
+CB_PID=$!
+
+# ---- 超时监控：bash 3.2 无 timeout，用 kill -0 + sleep 轮询，超时杀整组 ----
+elapsed=0
+TIMED_OUT=0
+if [[ -n "$TIMEOUT_SECS" && "$TIMEOUT_SECS" -gt 0 ]]; then
+  while kill -0 "$CB_PID" 2>/dev/null; do
+    elapsed=$(( $(date +%s) - START_TS ))
+    if [[ "$elapsed" -ge "$TIMEOUT_SECS" ]]; then
+      TIMED_OUT=1
+      kill_cb_group
+      break
+    fi
+    sleep 1
+  done
+fi
+wait "$CB_PID" 2>/dev/null
+CB_EXIT=$?
+elapsed=$(( $(date +%s) - START_TS ))
+
+# ---- 执行后扫描新增日志，找黑名单关键词（基于 ~/.codebuddy/logs）----
 AFTER_FILES=$(ls -1 "$LOG_DIR" 2>/dev/null | sort)
 NEW_LOGS=$(comm -13 <(echo "$BEFORE_FILES") <(echo "$AFTER_FILES"))
 
@@ -245,10 +415,33 @@ if [[ -n "$NEW_LOGS" ]]; then
   [[ "$ALERT" == "0" ]] && echo "[cb_run] 未发现黑名单命令" >&2
 fi
 
-if [[ "$CB_EXIT" -ne 0 ]]; then
-  echo "[cb_run] codebuddy 退出码非零: $CB_EXIT" >&2
-  exit "$CB_EXIT"
+LINES=$(awk 'END{print NR+0}' "$LOG_FILE" 2>/dev/null || echo 0)
+
+# ---- 输出：抽取模式只给最后完整块 + 2 行元信息；旧模式全量打屏 ----
+BLOCK=""
+if [[ -n "$EXTRACT_TAG" ]]; then
+  BLOCK="$(extract_last_block "$LOG_FILE" "$EXTRACT_TAG")"
+  [[ -n "$BLOCK" ]] && printf '%s\n' "$BLOCK"
+  printf 'rc=%s elapsed=%ss lines=%s\n' "$CB_EXIT" "$elapsed" "$LINES"
+  printf 'log=%s\n' "$LOG_FILE"
+else
+  cat "$LOG_FILE"
 fi
 
-[[ "$ALERT" == "1" ]] && exit 3
-exit 0
+# ---- 退出码优先级：92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0 ----
+FINAL=0
+if [[ "$TIMED_OUT" == "1" ]]; then
+  FINAL=92
+  echo "[cb_run] --timeout=${TIMEOUT_SECS}s 超时，已杀进程组" >&2
+elif [[ "$CB_EXIT" -ne 0 ]]; then
+  echo "[cb_run] codebuddy 退出码非零: $CB_EXIT" >&2
+  FINAL="$CB_EXIT"
+elif [[ "$ALERT" == "1" ]]; then
+  FINAL=3
+elif [[ -n "$EXTRACT_TAG" && -z "$BLOCK" ]]; then
+  echo "[cb_run] 抽取模式未找到闭合块（标记: $EXTRACT_TAG）" >&2
+  FINAL=93
+fi
+
+write_done "$FINAL" "$elapsed" "$LINES"
+exit "$FINAL"

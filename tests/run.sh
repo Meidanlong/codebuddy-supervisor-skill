@@ -1,0 +1,194 @@
+#!/bin/bash
+# cb_run.sh 回归测试（bash 3.2）。用法: /bin/bash tests/run.sh
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CB_RUN="$ROOT/scripts/cb_run.sh"
+STUB_DIR="$ROOT/tests/stub"
+BASIC_PATH="$STUB_DIR:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+
+TMP="$(mktemp -d /tmp/cb_run_tests.XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+
+PASS=0
+FAIL=0
+FAILED_CASES=()
+
+ok()  { PASS=$((PASS+1)); printf 'PASS  %s\n' "$1"; }
+bad() { FAIL=$((FAIL+1)); FAILED_CASES+=("$1"); printf 'FAIL  %s :: %s\n' "$1" "$2"; }
+
+# cb <home> [KEY=VAL ...] -- <cb_run 参数...>
+# 隔离 HOME / PATH / 端口 / 模型 / 凭证，确保命中 tests/stub/codebuddy
+cb() {
+  local home="$1"; shift
+  local envs=()
+  while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
+  [[ "${1:-}" == "--" ]] && shift
+  mkdir -p "$home"
+  env -i \
+    HOME="$home" \
+    PATH="$BASIC_PATH" \
+    CB_CWD="$home/work" \
+    CB_MODEL="stub-model" \
+    CB_NO_PORT="1" \
+    CB_ENV_FILE="$home/no.env" \
+    env "${envs[@]+"${envs[@]}"}" \
+    /bin/bash "$CB_RUN" "$@"
+}
+
+assert_file()  { [[ -f "$1" ]] && ok "$2" || bad "$2" "缺少文件 $1"; }
+assert_grep()  { grep -q -- "$1" "$2" 2>/dev/null && ok "$3" || bad "$3" "$2 中未匹配 /$1/"; }
+assert_nogrep(){ ! grep -q "$1" "$2" 2>/dev/null && ok "$3" || bad "$3" "$2 中不应匹配 /$1/"; }
+assert_eq()    { [[ "$1" == "$2" ]] && ok "$3" || bad "$3" "期望[$2] 实际[$1]"; }
+
+perm_check() {
+  # $1=路径 $2=期望八进制权限 $3=说明
+  local got
+  got="$(stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null)"
+  assert_eq "$got" "$2" "$3"
+}
+
+echo "===== cb_run.sh 回归测试 ====="
+
+# 用例1：默认落盘 + stdout 全量 + 600/700 + .done
+h="$TMP/c1"; out="$TMP/c1.out"; err="$TMP/c1.err"
+cb "$h" -- --exec "默认落盘任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例1 退出码"
+assert_grep 'STUB_DONE' "$out" "用例1 stdout 全量输出"
+log1="$(find "$h/.codebuddy/runs" -type f -name '*.log' 2>/dev/null | head -1)"
+[[ -n "$log1" ]] && ok "用例1 默认日志存在" || bad "用例1 默认日志存在" "未找到默认日志"
+if [[ -n "$log1" ]]; then
+  perm_check "$log1" "600" "用例1 日志文件 600"
+  perm_check "$(dirname "$log1")" "700" "用例1 日志目录 700"
+  assert_file "$log1.done" "用例1 .done 存在"
+  assert_grep 'rc=0' "$log1.done" "用例1 .done 记录 rc"
+  # 文件名前缀断言：HHMMSS-nosession-<pid>.log，不写死完整文件名
+  basename "$log1" | grep -qE '^[0-9]{6}-nosession-[0-9]+\.log$' \
+    && ok "用例1 日志名含 pid 后缀" || bad "用例1 日志名含 pid 后缀" "实际: $(basename "$log1")"
+fi
+
+# 用例1b：同秒同 session 两次调用不覆盖（追加 -pid）
+h="$TMP/c1b"
+cb "$h" -- --exec "同秒任务A" --session-id collide >"$TMP/c1b.a.out" 2>"$TMP/c1b.a.err"; ra=$?
+cb "$h" -- --exec "同秒任务B" --session-id collide >"$TMP/c1b.b.out" 2>"$TMP/c1b.b.err"; rb=$?
+assert_eq "$ra" "0" "用例1b 第一次调用退出码"
+assert_eq "$rb" "0" "用例1b 第二次调用退出码"
+n="$(find "$h/.codebuddy/runs" -type f -name '*-collide-*.log' 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "$n" "2" "用例1b 同秒同 session 不覆盖"
+
+# 用例2：自定义 log 路径
+h="$TMP/c2"; out="$TMP/c2.out"; err="$TMP/c2.err"; custom="$h/custom/my.log"
+cb "$h" -- --exec "自定义日志任务" --log-file "$custom" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例2 退出码"
+assert_file "$custom" "用例2 自定义日志存在"
+assert_grep 'STUB_DONE' "$out" "用例2 stdout 全量输出"
+[[ -n "$custom" && -f "$custom" ]] && perm_check "$custom" "600" "用例2 自定义日志 600"
+
+# 用例3：extract 成功（--report；两个完整块取最后一个；未闭合尾块忽略）
+h="$TMP/c3"; out="$TMP/c3.out"; err="$TMP/c3.err"
+cb "$h" STUB_REPORT=full -- --exec "抽取任务" --report >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例3 退出码"
+assert_grep '=== CB REPORT BEGIN ===' "$out" "用例3 含 BEGIN"
+assert_grep 'SUMMARY: last' "$out" "用例3 取最后一个完整块"
+assert_nogrep 'SUMMARY: first' "$out" "用例3 不含前一个块"
+assert_nogrep 'STUB_DONE' "$out" "用例3 stdout 无全量噪声"
+assert_grep '^rc=0 ' "$out" "用例3 元信息 rc"
+assert_grep '^log=' "$out" "用例3 元信息 log"
+assert_grep '=== CB REPORT END ===' "$out" "用例3 含 END"
+
+# 用例3b：partial（完整块 + 未闭合尾块）→ 取完整块，尾块忽略，rc 0
+h="$TMP/c3b"; out="$TMP/c3b.out"; err="$TMP/c3b.err"
+cb "$h" STUB_REPORT=partial -- --exec "抽取尾块任务" --report >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例3b 未闭合尾块不判失败"
+assert_grep 'SUMMARY: only-complete' "$out" "用例3b 输出完整块"
+assert_nogrep 'should-be-ignored' "$out" "用例3b 未闭合尾块被忽略"
+
+# 用例4：缺块 93 + 不带 extract 时缺块不失败
+h="$TMP/c4"; out="$TMP/c4.out"; err="$TMP/c4.err"
+cb "$h" STUB_REPORT=none -- --exec "缺块任务" --report >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "93" "用例4 缺闭合块退出码 93"
+assert_grep '^rc=0 ' "$out" "用例4 CB 退出码为 0"
+assert_nogrep 'CB REPORT BEGIN' "$out" "用例4 无块输出"
+
+h="$TMP/c4b"; out="$TMP/c4b.out"; err="$TMP/c4b.err"
+cb "$h" STUB_REPORT=none -- --exec "缺块不判失败任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例4b 无 extract 缺块不失败"
+assert_grep 'STUB_DONE' "$out" "用例4b 全量输出正常"
+
+# 用例5：超时 92 + 孙进程无残留（python3 setsid trampoline 建组）
+h="$TMP/c5"; out="$TMP/c5.out"; err="$TMP/c5.err"
+hb="$h/heartbeat"; gpidf="$h/grandchild.pid"; tlog="$h/timeout.log"
+cb "$h" \
+  STUB_SLEEP=30 STUB_SPAWN_GRANDCHILD=1 STUB_HEARTBEAT="$hb" STUB_GRANDCHILD_PID_FILE="$gpidf" \
+  -- --exec "超时任务" --timeout 2 --log-file "$tlog" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "92" "用例5 超时退出码 92"
+assert_file "$tlog.done" "用例5 超时也写 .done"
+if [[ -f "$gpidf" ]]; then
+  gpid="$(cat "$gpidf")"
+  n1="$(wc -l < "$hb" 2>/dev/null | tr -d ' ')"
+  sleep 2
+  n2="$(wc -l < "$hb" 2>/dev/null | tr -d ' ')"
+  [[ "$n1" == "$n2" ]] && ok "用例5 孙进程已清理（心跳停止: ${n1}）" || bad "用例5 孙进程已清理" "心跳仍在增长 ${n1} -> ${n2} (pid=${gpid})"
+else
+  bad "用例5 孙进程已清理" "未记录孙进程 PID"
+fi
+assert_nogrep 'WARN: setsid' "$err" "用例5 走了进程组路径（无降级 WARN）"
+
+# 用例6：prompt-file 中文多行
+h="$TMP/c6"; out="$TMP/c6.out"; err="$TMP/c6.err"; pf="$h/prompt.txt"
+mkdir -p "$h"
+printf '请把这段中文写进文件\n第二行：验证多行传递\n第三行 END\n' > "$pf"
+cb "$h" STUB_ECHO_PROMPT=1 -- --exec --prompt-file "$pf" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例6 退出码"
+assert_grep '请把这段中文写进文件' "$out" "用例6 中文首行"
+assert_grep '第二行：验证多行传递' "$out" "用例6 中文多行"
+assert_grep '第三行 END' "$out" "用例6 中文末行"
+
+# 用例7：互斥参数 → 2
+h="$TMP/c7"; out="$TMP/c7.out"; err="$TMP/c7.err"
+cb "$h" -- --plan --exec "互斥任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "2" "用例7 --plan/--exec 互斥"
+cb "$h" -- --exec "互斥任务" --extract A --report >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "2" "用例7 --extract/--report 互斥"
+cb "$h" -- --exec --prompt-file "$pf" "位置任务描述" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "2" "用例7 --prompt-file/位置描述 互斥"
+
+# 用例8：黑名单 3 + 退出码优先级
+h="$TMP/c8"; out="$TMP/c8.out"; err="$TMP/c8.err"
+cb "$h" STUB_BLACKLIST_LOG=1 -- --exec "黑名单任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "3" "用例8 黑名单命中 3"
+assert_grep '黑名单扫描' "$err" "用例8 执行了黑名单扫描"
+
+h="$TMP/c8b"; out="$TMP/c8b.out"; err="$TMP/c8b.err"
+cb "$h" STUB_BLACKLIST_LOG=1 STUB_RC=7 -- --exec "优先级任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "7" "用例8 CB 非零码优先于黑名单 3"
+
+h="$TMP/c8c"; out="$TMP/c8c.out"; err="$TMP/c8c.err"
+cb "$h" STUB_BLACKLIST_LOG=1 STUB_REPORT=none -- --exec "优先级任务" --report >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "3" "用例8 黑名单 3 优先于缺块 93"
+
+h="$TMP/c8d"; out="$TMP/c8d.out"; err="$TMP/c8d.err"
+cb "$h" STUB_RC=7 STUB_REPORT=full -- --exec "优先级任务" --report >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "7" "用例8 CB 非零码优先于缺块判定"
+
+# 用例9：旧参数回归（位置 cwd/model + --session-id + --help）
+h="$TMP/c9"; out="$TMP/c9.out"; err="$TMP/c9.err"
+cb "$h" -- --plan "旧参数任务" "$h/legacy-wd" "stub-model" --session-id old-session >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例9 旧参数退出码"
+assert_grep 'STUB_DONE' "$out" "用例9 旧参数全量输出"
+# 只断言前缀/中缀，不写死完整文件名（末尾带 -<pid>）
+session_log="$(find "$h/.codebuddy/runs" -type f -name '*-old-session-*.log' 2>/dev/null | head -1)"
+[[ -n "$session_log" ]] && ok "用例9 session-id 落入日志名" || bad "用例9 session-id 落入日志名" "未找到 *-old-session-*.log"
+
+h="$TMP/c9b"; out="$TMP/c9b.out"; err="$TMP/c9b.err"
+cb "$h" -- --help >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例9 --help 退出码 0"
+assert_grep '--timeout' "$out" "用例9 help 含新参数"
+assert_grep '92' "$out" "用例9 help 含退出码说明"
+
+echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
+if [[ "$FAIL" -gt 0 ]]; then
+  printf '失败用例: %s\n' "${FAILED_CASES[*]}"
+  exit 1
+fi
+exit 0
