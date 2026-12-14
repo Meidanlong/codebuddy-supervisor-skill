@@ -21,12 +21,15 @@
 
 ## 模型配置
 
-CodeBuddy CLI 支持灵活配置底层模型，按成本与场景选择（与 `SKILL.md` 模型表、`references/models.md` 一致）。三档制：
+CodeBuddy CLI 支持灵活配置底层模型（与 `SKILL.md` 模型表、`references/models.md` 一致）。**默认档不写死模型名，派发前动态选型**：
 
-- **默认（文本 / 编码 / 看图）`hy3`**：免费（x0.00）。查状态、读日志、写代码、改文件、跑测试、看截图都默认用它——编码也走 `hy3`，不主动换档。
-- **兜底 `glm-5.3-flash`**：x0.06。只有 `hy3` 撞到每日限额、不可用时，才切过来顶上。
-- **可选高速档 `space-bunny`**：x0.08，极快、强制推理、1M 上下文、支持看图，属付费档——**成本自负、仅用户显式点名才切**，不主动推荐。
-- **不用旗舰模型**（`deepseek-v4-pro` / `kimi-k3-2` / `glm-5.3`），除非用户显式点名。
+- **默认（文本 / 编码 / 看图）：动态选型** —— `scripts/pick_model.sh` 读本机账号级模型目录，取**倍率最低的一档**（性价比最高），同档内按 `isDefault` → 上下文窗口大 → 支持工具调用 排序。结果按天缓存在 `<skill根>/.cache/model`，每天只解析一次；`--refresh` 立即重新解析。
+- **取不到模型表时**：脚本不输出内容，`cb_run.sh` 会省略 `--model`，交给 CLI 自己的默认——不会因为选不出来就派发失败。
+- **兜底 `glm-5.3-flash`**：x0.08。默认档撞每日限额时，用 `CB_MODEL=glm-5.3-flash` 显式切。
+- **高质量 `hy4std`**：x0.29，复杂重构 / 深度推理，用户点名才上。
+- **不用其他高倍率档**（`deepseek-v4-pro` / `kimi-k3-2` / `glm-5.3` / `space-bunny`），除非用户显式点名。
+
+> 为什么不再写死：`hy3` 曾长期作为默认档，服务端调整后企业账号直接 `400 model not allowed`，写死的模型名会突然全线失败。动态选型让档位跟服务端走，文档不承担涨价/下架风险。
 
 其他接入方式：
 
@@ -52,7 +55,8 @@ doubao-supervises-codebuddy/
 ├── SKILL.md              # 豆包侧技能定义（含三层协作 / 三步审核法 / 经验沉淀闭环）
 ├── README.md             # 本文件
 ├── scripts/
-│   ├── cb_run.sh         # 调用 CodeBuddy CLI 的封装脚本
+│   ├── cb_run.sh         # 调用 CodeBuddy CLI 的封装脚本（内置动态选型）
+│   ├── pick_model.sh     # 动态选型：取最低倍率档，按天缓存到 .cache/model
 │   └── fetch_pricing.sh  # 抓取官方定价页、抽取价格关键词
 └── references/
     ├── models.md         # 模型档位与成本参考（不写死价格）

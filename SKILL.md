@@ -16,7 +16,7 @@ description: 以"监督者模式"调用本机 CodeBuddy CLI 执行编码任务�
 | 角色 | 做什么 | 用什么 |
 |---|---|---|
 | **你（用户 / 审核方）** | 提需求、定验收标准、确认不可逆/高风险操作 | 拍板与确认，不参与执行细节 |
-| **CodeBuddy（执行方）** | 读目录、看代码、写文件、改代码、跑 shell、跑 git、跑测试、汇报状态 | 默认 `hy3`（免费），兜底 `glm-5.3-flash`，详见「模型配置」表 |
+| **CodeBuddy（执行方）** | 读目录、看代码、写文件、改代码、跑 shell、跑 git、跑测试、汇报状态 | 默认由 `pick_model.sh` 当次解析（当前落在免费档），解析失败兜底 `glm-5.3-flash`，详见「模型配置」表 |
 | **Doubao（监督方，我）** | 只做三件事：①接需求并把模糊点问清楚 ②审 CodeBuddy 的方案 ③验收它的产出 | 花在理解和判断上，不亲自碰本地文件系统 |
 
 **铁律：**
@@ -146,19 +146,20 @@ description: 以"监督者模式"调用本机 CodeBuddy CLI 执行编码任务�
 
 **单步时限（5 分钟闸门）**：每一步派发的任务必须收窄到 5 分钟内可完成——指令只给一件可独立验收的事，不混多个动作。单步等待以 5 分钟为限；超时仍未返回新证据即视为该步卡住，按「超时主动排查」处理：打回缩小范围、拆成更细的步再派，不在原地死等。只有任务性质决定 5 分钟内不可能完成的真长任务（AI 视频生成、大批量转码、完整测试套件、镜像构建等）才走「长任务等待策略」的后台 + cron 兜底，不能用长任务名义逃避单步闸。
 
-派发命令（默认 `--model hy3`，见「模型配置」表）：
+派发命令（模型默认动态选型，见「模型配置」表）：
 
 ```bash
-# 前置：本机必需，缺一不可（口径见「硬约束 → 运行环境」；安装路径按实际调整）
+# 前置：本机必需（口径见「硬约束 → 运行环境」；安装路径按实际调整）
 export PATH="$HOME/.nvm/versions/node/v22.22.0/bin:$PATH"
-set -a; source "$HOME/.workbuddy/skills/codebuddy-supervisor/.env.local"; set +a
+# 认证走钥匙串登录态，不要 source .env.local 注入 CODEBUDDY_API_KEY（会 401 强制登出）
 
-cd <项目目录> && codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions --autocompact auto --model hy3 \
+# 手写原生命令时补 --model（取值见「模型配置」表）；用 cb_run.sh 则自动选
+cd <项目目录> && codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions --autocompact auto --model <动态选型结果> \
   --session-id <业务方向 session 名，见「Session 管理」> \
   "<单步任务描述；如涉及 push 到共享/受保护分支，先与用户确认意图再执行>"
 ```
 
-> 或者直接用 `scripts/cb_run.sh --exec "<任务>"`，它已内置上述三项前置与端口自动避让。
+> 或者直接用 `scripts/cb_run.sh --exec "<任务>"`，它已内置端口避让、nvm node 前置与动态选型；登录态需你先在终端完成一次。
 
 > **`--dangerously-skip-permissions` 不能省。** `-p` 是非交互模式，没有弹窗让人点"同意"，
 > 所以凡是需要授权的操作（写文件、执行命令）一律被**静默拦截**——CodeBuddy 会回报"已完成"，
@@ -279,12 +280,13 @@ cd <项目目录> && codebuddy -p --port 49211 --output-format text --dangerousl
 命令里写表里查到的 session 名：
 
 ```bash
-codebuddy -p --port 49211 --model hy3 --session-id drama-pipeline --output-format text "<任务描述>"
+# 模型取动态选型结果；也可显式写 --model <模型名>
+codebuddy -p --port 49211 --model "$(<skill根>/scripts/pick_model.sh)" --session-id drama-pipeline --output-format text "<任务描述>"
 ```
 
 **不硬编码**：不要把某个 session 名写死在通用命令/脚本模板里当常量（`scripts/cb_run.sh` 这类），也不要每次临时拍脑袋编一个——一律以 `references/sessions.md` 查到的为准。
 
-**环境变量位置**：`export PATH=...`、`source .../.env.local` 这类前置必须写在 `codebuddy` 调用之前、引号之外，由 shell 执行；写进 prompt 的 `"<任务描述>"` 引号内不会被 shell 解析执行。本机必需的三项前置见「硬约束 → 运行环境」。
+**环境变量位置**：`export PATH=...` 这类前置必须写在 `codebuddy` 调用之前、引号之外，由 shell 执行；写进 prompt 的 `"<任务描述>"` 引号内不会被 shell 解析执行。注意**不要**再 `source .env.local` 注入 API Key（会顶掉登录态）。本机前置见「硬约束 → 运行环境」。
 
 ### 7. 换代触发条件：按行数量化
 
@@ -325,7 +327,7 @@ wc -l ~/.codebuddy/projects/<cwd 路径 slug>/<session 名>.jsonl
 
 ### 1. 选模型
 
-用 `--model` 指定，**选哪个模型见「硬约束 > 模型配置」表**，不在这里重复。速记：一切任务默认 `hy3`（免费），撞限额才切兜底。
+用 `--model` 指定，**选哪个模型见「硬约束 > 模型配置」表**，不在这里重复。速记：一切任务默认走动态选型（当前是免费档），撞限额才切兜底。
 
 ### 2. 能并行就并行，但该串行的必须串行
 
@@ -383,7 +385,7 @@ CodeBuddy 的 agent 循环里，**每次工具调用都会触发一轮新的模�
 
 ### 4. 模型选择
 
-用哪个模型见「硬约束 > 模型配置」表。反正默认都是 `hy3`（免费），一次派完就行，不用拆两次选模型。
+用哪个模型见「硬约束 > 模型配置」表。反正默认都是免费档，一次派完就行，不用拆两次选模型。
 
 ## 硬约束
 
@@ -412,22 +414,26 @@ CodeBuddy 报回来的技术问题——**直接让它自己修了继续，不�
 
 ### 模型配置（改模型只改这里）
 
-以下是**唯一事实来源**——其他章节提到模型时都引用本表，不重复罗列。要换模型、调档位，只改这张表。
+**不写死任何模型名。** 默认档由 `scripts/pick_model.sh` 在派发前动态决定：读本机账号级模型目录，取**倍率最低的一档**（即性价比最高），同档内按 `isDefault` → 上下文窗口大 → 支持工具调用 排序。结果按天缓存，每天只解析一次。
 
-| 用途 | 默认模型 | 倍率 | 什么时候用 |
+| 用途 | 模型 | 倍率 | 什么时候用 |
 |---|---|---|---|
-| **文本** | `hy3` | x0.00 免费 | 查状态、读日志、看 git log、问答分析 |
-| **编码** | `hy3` | x0.00 免费 | 写代码、改文件、跑测试 |
-| **看图 / 截图** | `hy3` | x0.00 免费 | 需要读图、看截图时也用它 |
-| **兜底** | `glm-5.3-flash` | x0.06 | `hy3` 撞每日限额不可用时切过来 |
-| **文生图** | 按需 `--text-to-image-model` 指定 | - | 用户要求生成图片时 |
-| **图生图** | 按需 `--image-to-image-model` 指定 | - | 用户要求编辑图片时 |
+| **默认（文本 / 编码 / 看图）** | **动态选型** `scripts/pick_model.sh` | 当日最低档（通常 x0.00 免费） | 查状态、读日志、写代码、改文件、跑测试、看截图，全走这一档，不主动换 |
+| **兜底（显式切）** | `glm-5.3-flash` | x0.08 | 默认档撞每日限额时，`CB_MODEL=glm-5.3-flash` 显式指定 |
+| **高质量（显式切）** | `hy4std` | x0.29 | 复杂重构 / 深度推理，用户点名才上 |
+| **文生图 / 图生图** | 按需 `--text-to-image-model` / `--image-to-image-model` | - | 用户要求生成/编辑图片时 |
 
 **规则：**
-1. 文本、编码、看图默认全用 `hy3`（免费），不分家。
-2. `glm-5.3-flash` 只做兜底：`hy3` 撞每日限额才切。
-3. 旗舰模型（`deepseek-v4-pro` / `kimi-k3-2` / `glm-5.3`）默认不用，用户点名才上。
+1. 默认档一律走动态选型，不在这里硬编码模型名——档位和命名随服务端调整，写死就会像 `hy3` 那样突然 400。
+2. 撞限额或需要更强能力时，用 `CB_MODEL=<模型>` 或位置参数第 3 位**显式**指定，不要改脚本默认值。
+3. 高倍率档（`hy4std` x0.29 / `deepseek-v4-pro` / `kimi-k3-2` / `glm-5.3` / `space-bunny` x0.08）默认不用，用户点名才上。
 4. 用户明确点名某个模型 → 用用户指定的。
+5. **`hy3` 已停用**：企业账号调用直接返回 `400 model [hy3] is not allowed for user type [enterprise_user]`（2026-12-14 实测）。凡见旧文档写 `hy3`，按动态选型处理即可。
+
+**选型脚本的边界：**
+- 数据源 `~/.codebuddy/local_storage/entry_*.info`；该目录有几十个 entry，只有部分含模型表，脚本按 mtime 从新到旧逐个探测。
+- 缓存 `<skill根>/.cache/model`（已 gitignore），格式「日期 模型名」，当日有效；换机器或想立刻跟一次服务端调整，跑 `scripts/pick_model.sh --refresh`。
+- **取不到时输出为空、退出码 1**，`cb_run.sh` 会**省略 `--model`** 交给 CLI 自己的默认，不会因为选不出来就派发失败。
 
 > 倍率/价格随时变，以本机 `~/.codebuddy/local_storage/entry_*.info` 实时查询为准；选型逻辑详见 `references/models.md`。
 
@@ -444,15 +450,15 @@ CodeBuddy 报回来的技术问题——**直接让它自己修了继续，不�
 
 ### 运行环境（本机必需前置）
 
-在这台机器（macOS + WorkBuddy 桌面端）上，`codebuddy -p` 有**三项前置缺一不可**，否则派发必失败。`scripts/cb_run.sh` 已全部内置，手工调原生命令时要自己带。
+在这台机器（macOS）上，`codebuddy -p` 能跑通依赖**三项前置 + 一条禁令**；其中端口避让与 nvm node 前置已由 `scripts/cb_run.sh` 内置，登录态需要你手工做一次。
 
-| 前置 | 不做会怎样 | 为什么 |
+| 项 | 不做会怎样 | 为什么 |
 |---|---|---|
-| `CODEBUDDY_API_KEY`（存 `.env.local`，权限 600，已 gitignore） | `Authentication required. Please use /login` | WorkBuddy 派生的进程读不出 macOS 钥匙串里的登录凭证，日志 `category=missing-key`、`hasAccessToken=false`。API Key 走独立校验通道，不碰钥匙串 |
-| `--port 49211`（被占则 +1 探测） | `Error: listen EADDRINUSE 127.0.0.1:<port>` | 默认端口 51803 被 WorkBuddy 的 Electron 进程占着，且它会随机抢端口 |
-| PATH 前置 nvm 的 node | 认证失败（同第一条表现） | `codebuddy` 的 shebang 是 `#!/usr/bin/env node`，不前置会被 WorkBuddy 内置 node（`~/.workbuddy/binaries/node/...`）抢走 |
+| **先完成一次登录**（终端跑 `codebuddy` → `/login`） | `UserPromptSubmit operation blocked by hook: Authentication required. Please use /login command to sign in to your account` | 新版 CLI 在内置的 UserPromptSubmit 门禁里校验**平台登录态**；登录态在钥匙串里，从应用派生进程可正常读取（2026-12-14 已实测通过） |
+| `--port 49211`（被占则 +1 探测） | `Error: listen EADDRINUSE 127.0.0.1:<port>` | 默认端口 51803 被 Electron 进程占着，且会随机抢端口 |
+| PATH 前置 nvm 的 node | 认证异常 | `codebuddy` 的 shebang 是 `#!/usr/bin/env node`，不前置会被应用内置 node 抢走 |
 
-**注意**：登录态本身没问题——同一个二进制、同一份凭证，在 Terminal 里能正常跑，只有从 WorkBuddy 派生的进程里才解不开。所以**不要**去重做 `/login`、不要重建 `~/.codebuddy/`，那是白费功夫。排查全过程与被证伪的假设清单见 `references/lessons-learned.md`「本机认证」节。
+**禁令：不要再注入 `CODEBUDDY_API_KEY`。** 2026-12-14 实测（CLI 2.183.0 + 企业账号）：Key 只覆盖**模型接口**（直接调 `/v2/chat/completions` 返回 400 参数错而非 401，证明 Key 本身有效）；但平台接口 `runtime-proxy/audits` 会返回 **401 → 强制 logout**，紧接着 UserPromptSubmit 门禁把整轮派发 block 掉。`.env.local` 里的 Key 已注释停用、改用登录态；回退备份为同目录 `.env.local.bak.*`。
 
 ### 权限与黑名单
 
@@ -508,12 +514,12 @@ CodeBuddy 执行**超过预期时长仍无新进展 / 无新证据**时，豆包
 
 ## 常见坑
 
-- **`Authentication required` 不等于没登录（本机排障第一大坑）**：从 WorkBuddy 派生的进程里读不出 macOS 钥匙串的凭证加密密钥，日志表现为 `category=missing-key`、`hasAccessToken=false`。此时重做 `/login`、重建 `~/.codebuddy/`、关沙箱、换 node 版本、摘环境变量**全都治不了**（已逐项实测证伪）。正解是 `CODEBUDDY_API_KEY` + `--port` + nvm node 三项前置，见「硬约束 → 运行环境」。判断依据：同一命令在 Terminal 里能跑、在 WorkBuddy 里不能跑，且日志有 `missing-key`。
+- **`Authentication required` 先查登录态，不要查 Key（2026-12-14 实测修正）**：新版 CLI 在内置的 UserPromptSubmit 门禁里校验平台登录态，缺了整轮 block。**注入 `CODEBUDDY_API_KEY` 不但救不了，反而会把登录态顶掉**——Key 只对模型接口有效，平台接口 `runtime-proxy/audits` 会 401 → 强制 logout → 门禁拦截。已验证无效的六条路：换 `--model`、`--setting-sources local`、`--settings '{"hooks":{}}'`、`CODEBUDDY_INTERNET_ENVIRONMENT=internal`、`CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`、降级 CLI 到 2.170.0（门禁是 CLI 内置，与版本无关）。正解只有一条：终端里 `codebuddy` → `/login` 完成一次登录，然后从应用派生进程派发即可。
 - **`-p` 模式下光加 `--permission-mode bypassPermissions` 不够**：非交互模式必须额外加 `--dangerously-skip-permissions`（或 `-y`），否则文件写、命令执行等需要授权的操作全被**静默拦截**，CodeBuddy 看似跑完了但实际什么都没改。**这是最隐蔽的坑**——它不报错、不失败，验收时才发现改动没落盘。正确模板见第 4 步命令示例。
 - **CodeBuddy 在 `-p` 模式下遇到需要确认的操作会直接失败而不是等待**，方案阶段用 `dontAsk` 保证它只读不卡壳。
-- **`hy3` 有每日调用上限**，撞到限额不可用时切兜底 `glm-5.3-flash`（见「模型配置」表）。
+- **免费档模型有每日调用上限**，撞到限额不可用时切兜底 `glm-5.3-flash`（见「模型配置」表）。
 - **不要改 `~/.codebuddy/settings.json` 的默认模型**，那是用户自己开 TUI 时的偏好；我只在派发命令时显式 `--model`。
-- **`cb_run.sh` 已内置本机三项前置（key 自动加载、端口避让、nvm node 前置）**，直接 `scripts/cb_run.sh --exec "<任务>"` 即可，不用手工带参数。上游曾记录「包装脚本对长指令 prompt 会让 hy3 返回空」，本机实测（codebuddy v2.170.0）`--plan` / `--exec` 带长指令均正常返回；若再遇到返回空，改用原生 `codebuddy -p` 并保留上面三项前置。
+- **`cb_run.sh` 已内置端口避让、nvm node 前置与动态选型**，直接 `scripts/cb_run.sh --exec "<任务>"` 即可，不用手工带参数（登录态除外，需先 `/login`）。上游曾记录「包装脚本对长指令 prompt 会返回空」，本机实测（codebuddy 2.183.0）`--plan` / `--exec` 带长指令均正常返回；若再遇到返回空，改用原生 `codebuddy -p` 并保留前述前置。
 - **验收口径见「角色分工」铁律3**：CodeBuddy 自报"完成"不算数，必须让它贴关键证据（文件片段 / 命令输出 / 测试结果）我据此核对。
 - **不可逆操作先验用户意图（规则见「不可逆操作：push 前先确认用户意图」章节）**：push / force push / 共享受保护分支，不要自作主张，也不要尝试拆命令/换脚本/提权绕过系统安全策略。
 - **不要替 CodeBuddy 规划执行步骤（完整口径见「阶段2：商讨方案」关键句）**：我只转述用户目标、不教它跑什么命令与顺序，让它自己决定，我审思路与结果。

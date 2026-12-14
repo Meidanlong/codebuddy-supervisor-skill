@@ -323,6 +323,8 @@ export PATH=~/.nvm/versions/node/v22.22.0/bin:$PATH; codebuddy -p --output-forma
 
 ## 本机认证：从 WorkBuddy 派生的进程读不出钥匙串凭证，改走 API Key 通道（2026-10-27，cb-supervisor）
 
+> ⚠️ **本条结论已于 2026-12-14 被推翻**：新版 CLI 走钥匙串登录态，注入 `CODEBUDDY_API_KEY` 反而会 401 强制登出、拦住派发。现行做法见文末「平台门禁取代 API Key 通道：认证改回登录态」。以下保留作为排查历史。
+
 **现象**：`codebuddy -p` 在 WorkBuddy 的 Bash 里返回 `Authentication required. Please use /login command to sign in`，而同一条命令贴进 Terminal 立刻正常返回。还伴随「间歇成功」——某段时间连通过 3 次，之后全挂，极易误判成环境变量或限流。
 
 **决定性判据（先看这三条，别急着试修）**：
@@ -364,3 +366,28 @@ codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions \
 **验收口径**：`cb_run.sh` 的诊断行应同时满足 `auth=api-key`、`node=.../.nvm/versions/node/v22.22.0/bin/node`、`port=<非空>`。已实测通过：纯对话、真实文件写入（`CB_RUN_OK` 9 字节，`--dangerously-skip-permissions` 未被静默拦截）、连跑 3 次无失败、`--session-id` 上下文正确带过来、端口自动避让。
 
 **上游旧结论的修正**：曾记录「`cb_run.sh` 对长指令 prompt 会让 hy3 返回空」。本机 codebuddy v2.170.0 实测 `--plan` / `--exec` 带长 INSTRUCTION 均正常返回，未复现；若再遇到返回空，再退回原生 `codebuddy -p`（同样保留上面三项前置）。
+
+
+## 平台门禁取代 API Key 通道：认证改回登录态（2026-12-14，cb-supervisor）
+
+**现象**：从应用派生进程派发 `codebuddy -p`，整轮被拦：`UserPromptSubmit operation blocked by hook: Authentication required. Please use /login command to sign in to your account`。注意这个报错是 **prompt 级 block**，不是进程退出，容易误判成"跑完了但没输出"。
+
+**定位证据链**：
+1. 日志 `[AuthenticationManager] userId changed: anonymous_xxx -> <empty>`，紧接着 `[FetchInterceptor] 401 → logout, url: https://copilot.tencent.com/v1/runtime-proxy/audits`。
+2. 401 出现在**平台接口**（`runtime-proxy/audits`），不是模型接口。
+3. 直接用同一把 Key 打模型接口 `POST /v2/chat/completions` 返回 **400 参数错（Non-stream not supported），不是 401** → **Key 本身有效**。
+4. 结论：Key 只覆盖模型接口；平台接口不认 Key，401 后强制 logout，登录态被清空，随后 UserPromptSubmit 门禁判定未登录并 block。
+
+**六条已实测无效的路**（别再重复试）：
+- 换 `--model`（换任何模型都拦）
+- `--setting-sources local`（跳过 user 档设置）
+- `--settings '{"hooks":{}}'`（门禁是 CLI 内置，非配置注入）
+- `CODEBUDDY_INTERNET_ENVIRONMENT=internal`
+- `CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`
+- 隔离安装降级到 CLI **2.170.0**（2.170 与 2.183 表现完全一致 → 门禁与 CLI 版本无关）
+
+**正解**：在终端里跑一次 `codebuddy` → `/login` 完成平台登录。登录态写入钥匙串后，从应用派生进程**可以读到**（`security find-generic-password -s "CodeBuddy CN Safe Storage" -w` 有返回，说明钥匙串权限没问题）。实测登录后 `-p` 模式立即正常返回。
+
+**关键副作用**：`.env.local` 里的 `CODEBUDDY_API_KEY` **必须注释掉**。留着会走 api-key 通道，把刚登录好的平台态顶掉，反而 block。`cb_run.sh` 已改为"未加载 Key 属正常"，`.env.local` 备份为 `.env.local.bak.<日期>`。
+
+**同期发现的模型变更**：`hy3` 已对企业账号停用，调用直接 `400 model [hy3] is not allowed for user type [enterprise_user]`。默认档**改为动态选型**（`scripts/pick_model.sh`：从 `entry_*.info` 取倍率最低的一档，同档按 isDefault → 上下文大 → 支持工具排序，按天缓存到 `.cache/model`），不再在脚本或文档里写死模型名——写死就会重演 `hy3` 这种突然 400。取不到模型表时脚本退出码 1、不输出，`cb_run.sh` 省略 `--model` 交 CLI 默认。实测：`hy4flash-free` x0.00（当前命中档）、`hy4std` x0.29、`glm-5.3-flash` x0.08 均可用。倍率取自本机 `entry_*.info` 实时缓存。另注意：`entry_*.info` 有几十份且**最新那份不一定含模型表**，必须按 mtime 从新到旧逐个探测，不能只读最新一份。

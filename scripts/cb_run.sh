@@ -13,7 +13,11 @@
 #
 # 默认值:
 #   cwd   = ~/workspace
-#   model = hy3 (免费, 0 积分)
+#   model = 动态选型（默认）：取本机模型目录里倍率最低的一档（性价比最高），
+#           结果按天缓存到 <skill根>/.cache/model，每日只解析一次；
+#           取不到时不传 --model，交给 CLI 用它自己的默认。
+#           显式指定：CB_MODEL 环境变量 / 位置参数第 3 个 / --refresh 由 pick_model.sh 处理
+#           强制刷新缓存：scripts/pick_model.sh --refresh
 #
 # 本机适配（脚本自动处理，通常不用管）:
 #   CB_ENV_FILE      凭证文件路径，默认 <skill根>/.env.local（已被 .gitignore 忽略）
@@ -39,7 +43,7 @@ set -uo pipefail
 MODE=""
 PROMPT=""
 CWD="${CB_CWD:-$HOME/workspace}"
-MODEL="${CB_MODEL:-hy3}"
+MODEL="${CB_MODEL:-}"
 SESSION_ID=""
 
 usage() {
@@ -178,13 +182,25 @@ if [[ "${CB_NO_PORT:-}" != "1" ]]; then
 fi
 
 if [[ -z "${CODEBUDDY_API_KEY:-}" ]]; then
-  echo "[cb_run] ⚠️  未加载到 CODEBUDDY_API_KEY，若出现 Authentication required，请检查 .env.local" >&2
+  echo "[cb_run] 未加载 CODEBUDDY_API_KEY（正常）：走钥匙串登录态。若报 Authentication required，先在终端执行 codebuddy 并 /login" >&2
 fi
 
 mkdir -p "$CWD"
 cd "$CWD" || { echo "无法进入目录: $CWD" >&2; exit 2; }
 
-echo "[cb_run] mode=$MODE model=$MODEL cwd=$CWD session=${SESSION_ID:-<none>} port=${PICKED_PORT:-<default>} auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?')" >&2
+# ---- 动态选模型：未显式指定时，按"倍率最低 + 同档取能力最强"自动挑，按天缓存 ----
+MODEL_SOURCE="explicit"
+if [[ -z "$MODEL" ]]; then
+  if picked_model="$(bash "$SKILL_ROOT/scripts/pick_model.sh" 2>/dev/null)" && [[ -n "$picked_model" ]]; then
+    MODEL="$picked_model"; MODEL_SOURCE="auto"
+  else
+    MODEL=""; MODEL_SOURCE="cli-default"
+  fi
+fi
+MODEL_ARGS=()
+[[ -n "$MODEL" ]] && MODEL_ARGS=(--model "$MODEL")
+
+echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=${PICKED_PORT:-<default>} auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?')" >&2
 
 # 记录执行前日志目录状态，执行后只扫描新增日志
 LOG_DIR="$HOME/.codebuddy/logs/$(date +%Y-%m-%d)"
@@ -201,7 +217,7 @@ codebuddy -p \
   "${PERM_ARGS[@]}" \
   --autocompact auto \
   "${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"}" \
-  --model "$MODEL" \
+  "${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"}" \
   "$FULL_PROMPT"
 CB_EXIT=$?
 

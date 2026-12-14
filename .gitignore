@@ -10,5 +10,8 @@ references/sessions.md
 .env
 .env.*
 
+# 动态选型缓存（每日本机生成，不进远程）
+.cache/
+
 # macOS
 .DS_Store
