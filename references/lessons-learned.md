@@ -391,3 +391,14 @@ codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions \
 **关键副作用**：`.env.local` 里的 `CODEBUDDY_API_KEY` **必须注释掉**。留着会走 api-key 通道，把刚登录好的平台态顶掉，反而 block。`cb_run.sh` 已改为"未加载 Key 属正常"，`.env.local` 备份为 `.env.local.bak.<日期>`。
 
 **同期发现的模型变更**：`hy3` 已对企业账号停用，调用直接 `400 model [hy3] is not allowed for user type [enterprise_user]`。默认档**改为动态选型**（`scripts/pick_model.sh`：从 `entry_*.info` 取倍率最低的一档，同档按 isDefault → 上下文大 → 支持工具排序，按天缓存到 `.cache/model`），不再在脚本或文档里写死模型名——写死就会重演 `hy3` 这种突然 400。取不到模型表时脚本退出码 1、不输出，`cb_run.sh` 省略 `--model` 交 CLI 默认。实测：`hy4flash-free` x0.00（当前命中档）、`hy4std` x0.29、`glm-5.3-flash` x0.08 均可用。倍率取自本机 `entry_*.info` 实时缓存。另注意：`entry_*.info` 有几十份且**最新那份不一定含模型表**，必须按 mtime 从新到旧逐个探测，不能只读最新一份。
+
+## cb-supervisor v2 改造实测：工具白名单、并发与判决输出（2026-12-16，cb-supervisor）
+
+P0/P1 改造前后的实测数据与结论（逐条，不覆盖）：
+
+1. **工具白名单省轮次又省 token**：`--tools "Read,Write,Edit,Grep,Glob,Bash"` 后，同一任务轮次 **12→9**，输入 token **6.9万→2.7万**。TaskCreate/TaskUpdate 这类任务管理工具在历史会话里占工具调用 **5~29%**，砍掉它们是大头；WebSearch/WebFetch 仅 0.3%，损失可忽略。
+2. **3 路并发 1.95x**：3 个独立任务并发总耗时 **33.5s**，串行合计 **65.3s**（1.95x）；`-w/--worktree` 并行隔离实测有效。
+3. **`--bg --name` 可用**：`--bg --name` + `codebuddy ps` + 日志文件构成发射后不管闭环，`cb_run.sh --name <名>` 已透传。
+4. **`--verdict` 判决输出显著收敛**：判决摘要 **4 行/约 310 字节** vs text 模式 10 行，完整日志 679 行照旧落盘——验收信息密度提高且不丢细节。
+5. **429 时会话退出码仍为 0**：CLI 把限流文案打到 stderr 后正常退出，rc 判断不出来；必须靠文案识别（「使用量已超出频率限制」）。**裸匹配 `429` 子串会误伤日志里的 UUID**（如 `9e457d429137`），HINT 判定只认真实限流文案，范围以本次运行的 `<日志>.err`（stderr 捕获）优先。
+6. **非 git 目录 FILES 需回退口径**：`git status` 在非 git 目录恒失败，FILES 会恒 0 冒充；已改为按脚本启动时间戳 `find -newer` 统计本次运行期间修改的文件（排除 .codebuddy/日志/.err），取不到标 `n/a` 不写 0。

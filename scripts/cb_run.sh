@@ -19,6 +19,21 @@
 #   --timeout <秒>        超过 N 秒杀进程组并返回 92；0/省略表示不限时。
 #   --prompt-file <文件>  从文件读取任务描述（支持中文多行）；
 #                        与位置任务描述互斥（此时 cwd/model 用 CB_CWD/CB_MODEL 传）。
+#   --verdict             判决输出模式（显式开启；默认关闭=旧行为）：改用 --output-format json，
+#                        stdout 只给判决摘要：
+#                          首行 RC=<code> ELAPSED=<秒> TURNS=<num_turns> FILES=<改动文件数>
+#                          （限流时追加 HINT=限流，可切 CB_MODEL=glm-5.3-flash）
+#                          其次 git status --short 改动清单（≤20 行）
+#                          再次验证结论行（从 result 提取，≤5 行）
+#                          失败（rc≠0 或 is_error=true）时追加失败摘要（尾 40 行）
+#                          末行 LOG=<日志路径>
+#                        FILES=<worktree> 表示 --worktree 场景（改动不在原目录，不统计）。
+#                        解析失败（非 JSON/超时/模型异常）回退打屏日志尾 40 行，退出码按原逻辑。
+#                        与 --extract/--report 互斥。
+#   --name <名>           发射后不管：透传 --bg --name，派发即返回（成功 exit 0）；
+#                        stdout 首行 BG=<名> LOG=<日志路径>；跳过判决/超时/.done/黑名单扫描；
+#                        进度用 `codebuddy ps` 查询。派发本身失败时透传 CB 退出码。
+#   --worktree <名>       透传 -w：git worktree 隔离；可与 --name 组合。
 #
 # 日志（默认）:
 #   ~/.codebuddy/runs/<YYYY-MM-DD>/<HHMMSS>-<session|nosession>.log
@@ -26,7 +41,8 @@
 #   --extract/--report 时 stdout 只给最后一个完整块 + 两行元信息：
 #     第 1 行 rc=<CB退出码> elapsed=<秒> lines=<行数>
 #     第 2 行 log=<日志绝对路径>
-#   完成后原子写 <日志>.done（rc/elapsed/lines），供外部阻塞等待/判定，替代轮询 stdout。
+#   完成后原子写 <日志>.done（rc/elapsed/lines；--verdict 时含 turns），供外部阻塞等待/判定，替代轮询 stdout。
+#   CB 的 stderr 同步落盘为 <日志>.err（终端仍实时可见）；429/限流等错误通常在这里。
 #   日志可能含敏感信息，不自动清理；定期手动清理（见 README）。
 #
 # 默认值:
@@ -42,6 +58,8 @@
 #   CB_PORT          起始端口，默认 49211；被占用则自动向上探测（避开 WorkBuddy Electron 常占的 51803）
 #   CB_NO_PORT=1     不探测端口、不传 --port，回到上游原始行为
 #   CB_NODE_BIN_DIR  指定 node 的 bin 目录，默认自动优先用 nvm 最新版
+#   CB_TOOLS         工具白名单：未设=注入 --tools "Read,Write,Edit,Grep,Glob,Bash"（省轮次）；
+#                    =default 不加该参数（全量工具，旧行为）；其他值原样透传
 #   环境里已存在的变量优先，不会被 .env.local 覆盖
 #
 # 为什么需要这些:
@@ -73,6 +91,9 @@ SESSION_ID=""
 LOG_FILE_OPT=""
 EXTRACT_TAG=""
 REPORT_OPT=0
+VERDICT_OPT=0
+BG_NAME=""
+WORKTREE=""
 TIMEOUT_SECS=""
 USAGE_EXIT=2   # --help 显式置 0；其余 usage 调用（参数错误）保持 2
 
@@ -157,11 +178,15 @@ extract_last_block() {
   printf '%s' "$result"
 }
 
-# ---- .done 原子写：临时文件 + mv，外部可靠判定"已完成" ----
+# ---- .done 原子写：临时文件 + mv，外部可靠判定"已完成"；--verdict 时附 turns ----
 write_done() {
-  local rc="$1" el="$2" ln="$3"
+  local rc="$1" el="$2" ln="$3" tn="${4:-}"
   local t="${LOG_FILE}.done.tmp.$$"
-  printf 'rc=%s elapsed=%ss lines=%s\n' "$rc" "$el" "$ln" > "$t" 2>/dev/null || return 0
+  if [[ -n "$tn" ]]; then
+    printf 'rc=%s elapsed=%ss lines=%s turns=%s\n' "$rc" "$el" "$ln" "$tn" > "$t" 2>/dev/null || return 0
+  else
+    printf 'rc=%s elapsed=%ss lines=%s\n' "$rc" "$el" "$ln" > "$t" 2>/dev/null || return 0
+  fi
   chmod 600 "$t" 2>/dev/null || true
   mv -f "$t" "${LOG_FILE}.done" 2>/dev/null || true
 }
@@ -197,11 +222,20 @@ while [[ $# -gt 0 ]]; do
       LOG_FILE_OPT="$2"; shift 2 ;;
     --extract)
       [[ $# -ge 2 ]] || { echo "--extract 缺少取值" >&2; usage; }
-      [[ "$REPORT_OPT" == "1" ]] && { echo "--extract 与 --report 互斥" >&2; usage; }
+      [[ "$REPORT_OPT" == "1" || "$VERDICT_OPT" == "1" ]] && { echo "--verdict 与 --extract/--report 互斥" >&2; usage; }
       EXTRACT_TAG="$2"; shift 2 ;;
     --report)
-      [[ -n "$EXTRACT_TAG" ]] && { echo "--extract 与 --report 互斥" >&2; usage; }
+      [[ -n "$EXTRACT_TAG" || "$VERDICT_OPT" == "1" ]] && { echo "--verdict 与 --extract/--report 互斥" >&2; usage; }
       REPORT_OPT=1; EXTRACT_TAG="CB REPORT"; shift ;;
+    --verdict)
+      [[ -n "$EXTRACT_TAG" ]] && { echo "--verdict 与 --extract/--report 互斥" >&2; usage; }
+      VERDICT_OPT=1; shift ;;
+    --name)
+      [[ $# -ge 2 ]] || { echo "--name 缺少取值" >&2; usage; }
+      BG_NAME="$2"; shift 2 ;;
+    --worktree)
+      [[ $# -ge 2 ]] || { echo "--worktree 缺少取值" >&2; usage; }
+      WORKTREE="$2"; shift 2 ;;
     --timeout)
       [[ $# -ge 2 ]] || { echo "--timeout 缺少取值" >&2; usage; }
       [[ "$2" =~ ^[0-9]+$ ]] || { echo "--timeout 必须是非负整数秒" >&2; usage; }
@@ -313,6 +347,15 @@ fi
 MODEL_ARGS=()
 [[ -n "$MODEL" ]] && MODEL_ARGS=(--model "$MODEL")
 
+# ---- 工具白名单：默认注入 6 个（省轮次）；CB_TOOLS=default 不加参数（旧行为）；其他值透传 ----
+TOOLS_DESC="<default-6>"
+TOOLS_ARGS=()
+case "${CB_TOOLS:-}" in
+  default) TOOLS_DESC="<off>" ;;
+  "")      TOOLS_ARGS=(--tools "Read,Write,Edit,Grep,Glob,Bash") ;;
+  *)       TOOLS_ARGS=(--tools "$CB_TOOLS"); TOOLS_DESC="$CB_TOOLS" ;;
+esac
+
 # ---- 日志落盘路径（默认 runs 目录，不进 git；自定义路径只改文件权限）----
 if [[ -n "$LOG_FILE_OPT" ]]; then
   LOG_FILE="$LOG_FILE_OPT"
@@ -330,7 +373,7 @@ if ! : > "$LOG_FILE" 2>/dev/null; then
 fi
 chmod 600 "$LOG_FILE" 2>/dev/null || true
 
-echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=${PICKED_PORT:-<default>} auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?') log=$LOG_FILE extract=${EXTRACT_TAG:-<off>} timeout=${TIMEOUT_SECS:-<none>}" >&2
+echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=${PICKED_PORT:-<default>} auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?') log=$LOG_FILE extract=${EXTRACT_TAG:-<off>} verdict=$([[ "$VERDICT_OPT" == "1" ]] && echo on || echo off) tools=$TOOLS_DESC bg=${BG_NAME:-<none>} wt=${WORKTREE:-<none>} timeout=${TIMEOUT_SECS:-<none>}" >&2
 
 # 记录执行前日志目录状态，执行后只扫描新增日志（仍基于 ~/.codebuddy/logs，与 runs 日志分离）
 LOG_DIR="$HOME/.codebuddy/logs/$(date +%Y-%m-%d)"
@@ -341,13 +384,26 @@ BEFORE_FILES=$(ls -1 "$LOG_DIR" 2>/dev/null | sort)
 SESSION_ARGS=()
 [[ -n "$SESSION_ID" ]] && SESSION_ARGS=(--session-id "$SESSION_ID")
 
+# --worktree / --bg+--name 透传：提供了才组装
+WORKTREE_ARGS=()
+[[ -n "$WORKTREE" ]] && WORKTREE_ARGS=(--worktree "$WORKTREE")
+BG_ARGS=()
+[[ -n "$BG_NAME" ]] && BG_ARGS=(--bg --name "$BG_NAME")
+
+# 输出格式：--verdict（且非 --bg）用 json 供判决解析，否则 text（旧行为）
+OUT_FMT_ARGS=(--output-format text)
+[[ "$VERDICT_OPT" == "1" && -z "$BG_NAME" ]] && OUT_FMT_ARGS=(--output-format json)
+
 CB_CMD=(codebuddy -p \
-  --output-format text \
+  "${OUT_FMT_ARGS[@]}" \
   "${PORT_ARGS[@]+"${PORT_ARGS[@]}"}" \
   "${PERM_ARGS[@]}" \
   --autocompact auto \
   "${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"}" \
   "${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"}" \
+  "${TOOLS_ARGS[@]+"${TOOLS_ARGS[@]}"}" \
+  "${WORKTREE_ARGS[@]+"${WORKTREE_ARGS[@]}"}" \
+  "${BG_ARGS[@]+"${BG_ARGS[@]}"}" \
   "$FULL_PROMPT")
 
 # ---- 进程组：优先 setsid，缺失用 python3 os.setsid trampoline，都不可用则降级普通启动并 WARN ----
@@ -370,13 +426,14 @@ START_TS=$(date +%s)
     py)     exec "$PY_BIN" -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
     *)      exec "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
   esac
-) > "$LOG_FILE" &
+) > "$LOG_FILE" 2> >(tee "$LOG_FILE.err" >&2) &
 CB_PID=$!
+chmod 600 "$LOG_FILE.err" 2>/dev/null || true
 
-# ---- 超时监控：bash 3.2 无 timeout，用 kill -0 + sleep 轮询，超时杀整组 ----
+# ---- 超时监控：bash 3.2 无 timeout，用 kill -0 + sleep 轮询，超时杀整组；--bg 发射后不管，跳过 ----
 elapsed=0
 TIMED_OUT=0
-if [[ -n "$TIMEOUT_SECS" && "$TIMEOUT_SECS" -gt 0 ]]; then
+if [[ -n "$TIMEOUT_SECS" && "$TIMEOUT_SECS" -gt 0 && -z "$BG_NAME" ]]; then
   while kill -0 "$CB_PID" 2>/dev/null; do
     elapsed=$(( $(date +%s) - START_TS ))
     if [[ "$elapsed" -ge "$TIMEOUT_SECS" ]]; then
@@ -390,6 +447,18 @@ fi
 wait "$CB_PID" 2>/dev/null
 CB_EXIT=$?
 elapsed=$(( $(date +%s) - START_TS ))
+
+# ---- --name 发射后不管：派发即返回，不等待会话结果 ----
+if [[ -n "$BG_NAME" ]]; then
+  if [[ "$CB_EXIT" -ne 0 ]]; then
+    echo "[cb_run] --bg 派发失败（退出码 $CB_EXIT），派发输出如下:" >&2
+    cat "$LOG_FILE" >&2
+    exit "$CB_EXIT"
+  fi
+  printf 'BG=%s LOG=%s\n' "$BG_NAME" "$LOG_FILE"
+  echo "[cb_run] 已后台派发（发射后不管）；进度查询: codebuddy ps" >&2
+  exit 0
+fi
 
 # ---- 执行后扫描新增日志，找黑名单关键词（基于 ~/.codebuddy/logs）----
 AFTER_FILES=$(ls -1 "$LOG_DIR" 2>/dev/null | sort)
@@ -417,16 +486,9 @@ fi
 
 LINES=$(awk 'END{print NR+0}' "$LOG_FILE" 2>/dev/null || echo 0)
 
-# ---- 输出：抽取模式只给最后完整块 + 2 行元信息；旧模式全量打屏 ----
+# ---- 抽取：取日志里最后一个完整块（--extract/--report 用；--verdict 不走此路径）----
 BLOCK=""
-if [[ -n "$EXTRACT_TAG" ]]; then
-  BLOCK="$(extract_last_block "$LOG_FILE" "$EXTRACT_TAG")"
-  [[ -n "$BLOCK" ]] && printf '%s\n' "$BLOCK"
-  printf 'rc=%s elapsed=%ss lines=%s\n' "$CB_EXIT" "$elapsed" "$LINES"
-  printf 'log=%s\n' "$LOG_FILE"
-else
-  cat "$LOG_FILE"
-fi
+[[ -n "$EXTRACT_TAG" ]] && BLOCK="$(extract_last_block "$LOG_FILE" "$EXTRACT_TAG")"
 
 # ---- 退出码优先级：92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0 ----
 FINAL=0
@@ -443,5 +505,145 @@ elif [[ -n "$EXTRACT_TAG" && -z "$BLOCK" ]]; then
   FINAL=93
 fi
 
-write_done "$FINAL" "$elapsed" "$LINES"
+# ---- 输出：--verdict 判决摘要；--extract/--report 块+元信息；旧模式全量打屏 ----
+if [[ "$VERDICT_OPT" == "1" ]]; then
+  # FILES：worktree 场景改动不在原目录，按裁定标注 <worktree>，不做路径解析；
+  # git 仓库用 git status --short；非 git 目录回退为「本次运行期间被修改的文件」
+  FILES_VAL=0
+  FILES_LIST=""
+  if [[ -n "$WORKTREE" ]]; then
+    FILES_VAL="<worktree>"
+  elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    _full_list="$(git status --short 2>/dev/null || true)"
+    if [[ -n "$_full_list" ]]; then
+      FILES_VAL="$(printf '%s\n' "$_full_list" | awk 'END{print NR}')"
+      FILES_LIST="$(printf '%s\n' "$_full_list" | head -20)"
+    fi
+  else
+    # 非 git 目录：以脚本启动时间戳为界；取不到标 n/a，不写 0 冒充
+    FILES_VAL="n/a"
+    if _stamp="$(mktemp "${TMPDIR:-/tmp}/cb_run_stamp.XXXXXX" 2>/dev/null)" \
+       && touch -t "$(date -r "$START_TS" +%Y%m%d%H%M.%S)" "$_stamp" 2>/dev/null \
+       && _full_list="$(find . -newer "$_stamp" -type f \
+            -not -path './.codebuddy/*' -not -path './.git/*' \
+            -not -name '*.log' -not -name '*.err' -not -name '*.log.done' \
+            2>/dev/null)"; then
+      if [[ -n "$_full_list" ]]; then
+        FILES_VAL="$(printf '%s\n' "$_full_list" | awk 'END{print NR}')"
+        FILES_LIST="$(printf '%s\n' "$_full_list" | head -20)"
+      else
+        FILES_VAL=0
+      fi
+      rm -f "$_stamp" 2>/dev/null || true
+    fi
+  fi
+
+  # 解析 json：取 result/is_error/num_turns；任何异常都按解析失败回退（打屏日志尾 40 行）
+  PARSE_FAIL=0
+  IS_ERROR=0
+  NUM_TURNS=""
+  RESULT_TEXT=""
+  if [[ -n "$PY_BIN" ]]; then
+    parsed="$(python3 - "$LOG_FILE" <<'PYEOF'
+import json, sys
+try:
+    txt = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except Exception:
+    print("PARSE_FAIL"); raise SystemExit
+
+def pick(items):
+    for it in reversed(items):
+        if isinstance(it, dict) and it.get("type") == "result":
+            return it
+    for it in reversed(items):
+        if isinstance(it, dict):
+            return it
+    return None
+
+d = None
+for cand in (txt,
+             txt[txt.find("{"):txt.rfind("}")+1] if txt.find("{") >= 0 else "",
+             txt[txt.find("["):txt.rfind("]")+1] if txt.find("[") >= 0 else ""):
+    if not cand:
+        continue
+    try:
+        j = json.loads(cand)
+    except Exception:
+        continue
+    if isinstance(j, dict):
+        d = j; break
+    if isinstance(j, list):
+        d = pick(j)
+        if isinstance(d, dict):
+            break
+
+if not isinstance(d, dict) or ("result" not in d and "is_error" not in d):
+    print("PARSE_FAIL"); raise SystemExit
+res = d.get("result")
+if not isinstance(res, str):
+    res = "" if res is None else str(res)
+ie = 1 if d.get("is_error") else 0
+nt = d.get("num_turns")
+sys.stdout.write("FIELDS|%d|%s\n" % (ie, "" if nt is None else nt))
+sys.stdout.write(res)
+PYEOF
+)" || PARSE_FAIL=1
+    first="$(printf '%s\n' "$parsed" | sed -n '1p')"
+    if [[ -z "$parsed" || "$first" == "PARSE_FAIL" ]]; then
+      PARSE_FAIL=1
+    else
+      IS_ERROR="${first#FIELDS|}"; IS_ERROR="${IS_ERROR%%|*}"
+      _nt="${first#*|}"; NUM_TURNS="${_nt#*|}"
+      RESULT_TEXT="$(printf '%s\n' "$parsed" | sed -n '2,$p')"
+    fi
+  else
+    PARSE_FAIL=1
+  fi
+
+  # 限流判定：只认真实限流文案（裸 429 子串会命中日志里的 UUID，已实测误报）；
+  # 范围收窄到本次运行的 stderr（<日志>.err）优先，stderr 无内容才兜底扫日志
+  RATE_LIMITED=0
+  if [[ -s "$LOG_FILE.err" ]]; then
+    grep -qE '使用量已超出频率限制|^429 您的使用量' "$LOG_FILE.err" 2>/dev/null && RATE_LIMITED=1
+  elif grep -qE '使用量已超出频率限制|^429 您的使用量' "$LOG_FILE" 2>/dev/null; then
+    RATE_LIMITED=1
+  fi
+
+  if [[ "$PARSE_FAIL" == "1" ]]; then
+    echo "[cb_run] verdict 解析失败（非 JSON/超时/模型异常），回退日志尾 40 行" >&2
+    tail -40 "$LOG_FILE"
+    if [[ -s "$LOG_FILE.err" ]]; then
+      echo "---- stderr 尾 40 行 ----"
+      tail -40 "$LOG_FILE.err"
+    fi
+    if [[ "$RATE_LIMITED" == "1" ]]; then
+      echo "HINT=限流，可切 CB_MODEL=glm-5.3-flash"
+    fi
+    printf 'LOG=%s\n' "$LOG_FILE"
+  else
+    printf 'RC=%s ELAPSED=%s TURNS=%s FILES=%s%s\n' "$FINAL" "$elapsed" "${NUM_TURNS:-?}" "$FILES_VAL" "$([[ "$RATE_LIMITED" == "1" ]] && echo " HINT=限流，可切 CB_MODEL=glm-5.3-flash")"
+    [[ -n "$FILES_LIST" ]] && printf '%s\n' "$FILES_LIST"
+    if [[ -n "$RESULT_TEXT" ]]; then
+      printf '%s\n' "$RESULT_TEXT" | grep -E '通过|失败|(^|[^A-Za-z])OK([^A-Za-z]|$)|Ran [0-9]+ tests?' | cut -c1-200 | head -5 || true
+    fi
+    if [[ "$FINAL" -ne 0 || "$IS_ERROR" == "1" ]]; then
+      echo "---- 失败摘要（尾 40 行）----"
+      if [[ -n "$RESULT_TEXT" ]]; then
+        printf '%s\n' "$RESULT_TEXT" | tail -40
+      else
+        tail -40 "$LOG_FILE"
+      fi
+    fi
+    printf 'LOG=%s\n' "$LOG_FILE"
+  fi
+elif [[ -n "$EXTRACT_TAG" ]]; then
+  [[ -n "$BLOCK" ]] && printf '%s\n' "$BLOCK"
+  printf 'rc=%s elapsed=%ss lines=%s\n' "$CB_EXIT" "$elapsed" "$LINES"
+  printf 'log=%s\n' "$LOG_FILE"
+else
+  cat "$LOG_FILE"
+fi
+
+# ---- .done：--verdict 时附带 turns，其余保持原三字段格式 ----
+write_done "$FINAL" "$elapsed" "$LINES" "${NUM_TURNS:-}"
 exit "$FINAL"
