@@ -16,6 +16,9 @@
 #                        块形如 "=== <标记> BEGIN ===" 到 "=== <标记> END ==="，
 #                        未闭合的尾块忽略；与 --report 互斥。
 #   --report              等价于 --extract "CB REPORT"；与 --extract 互斥。
+#                        有块时：超 40 行截断，输出前 40 行 + 1 行标注（标注行不计入 40），
+#                        标注形如 "…[已截断：原 N 行，仅显示前 40；完整内容见 log=<路径>]"。
+#                        缺块时：不判 93，退化为日志尾 40 行 + 提示行，退出码沿用 CB 的。
 #   --timeout <秒>        超过 N 秒杀进程组并返回 92；0/省略表示不限时。
 #   --prompt-file <文件>  从文件读取任务描述（支持中文多行）；
 #                        与位置任务描述互斥（此时 cwd/model 用 CB_CWD/CB_MODEL 传）。
@@ -55,8 +58,7 @@
 #
 # 本机适配（脚本自动处理，通常不用管）:
 #   CB_ENV_FILE      凭证文件路径，默认 <skill根>/.env.local（已被 .gitignore 忽略）
-#   CB_PORT          起始端口，默认 49211；被占用则自动向上探测（避开 WorkBuddy Electron 常占的 51803）
-#   CB_NO_PORT=1     不探测端口、不传 --port，回到上游原始行为
+#   CB_NO_PORT=1     不传 --port，回到上游原始行为（默认派发统一 --port 0，由 CLI 自动分配空闲端口）
 #   CB_NODE_BIN_DIR  指定 node 的 bin 目录，默认自动优先用 nvm 最新版
 #   CB_TOOLS         工具白名单：未设=注入 --tools "Read,Write,Edit,Grep,Glob,Bash"（省轮次）；
 #                    =default 不加该参数（全量工具，旧行为）；其他值原样透传
@@ -74,7 +76,8 @@
 #   2       参数错误（未知参数 / 互斥参数 / 缺文件 / 未指定模式等）
 #   3       执行后扫描 ~/.codebuddy/logs 新增日志命中黑名单命令（即使 CB 跑成功也报警）
 #   92      --timeout 超时（已杀进程组）
-#   93      --extract/--report 且 CB 退出码 0，但找不到任何闭合块（未闭合尾块忽略）
+#   93      --extract 且 CB 退出码 0，但找不到任何闭合块（未闭合尾块忽略）；
+#           --report 缺块不判 93，退化为日志尾 40 行 + 提示行，退出码沿用 CB 的
 #   <CB码>  CB 非零退出码优先透传，覆盖 3 与 93
 #   --help 返回 0（正常退出）；上述 2 仅用于参数错误
 #
@@ -117,7 +120,7 @@ ensure_node() {
       if [[ -n "$nvm_bin" && -x "$nvm_bin/node" ]]; then
         export PATH="${nvm_bin}:$PATH"
       else
-        echo "[cb_run] ⚠️  当前 node 来自 WorkBuddy 内置（$cur），未找到 nvm node，可能出现认证失败" >&2
+        echo "[cb_run] ⚠️  当前 node 来自 WorkBuddy 内置（${cur}），未找到 nvm node，可能出现认证失败" >&2
       fi
       ;;
   esac
@@ -141,21 +144,6 @@ load_env_file() {
     [[ -n "$cur_val" ]] && continue
     export "$k=$v"
   done < "$f"
-}
-
-# ---- 本机适配：端口 ----
-port_in_use() {
-  lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
-}
-
-pick_port() {
-  local p="$1" i=0
-  while [[ $i -lt 40 ]]; do
-    port_in_use "$p" || { echo "$p"; return 0; }
-    p=$((p + 1))
-    i=$((i + 1))
-  done
-  return 1
 }
 
 # ---- 抽取：取日志里最后一个"完整"块；未闭合尾块忽略 ----
@@ -318,14 +306,11 @@ SKILL_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 load_env_file "${CB_ENV_FILE:-$SKILL_ROOT/.env.local}"
 
 PORT_ARGS=()
-PICKED_PORT=""
+PORT_DESC="auto"   # --port 0 由 CLI 自动分配空闲端口，无需本机探测
 if [[ "${CB_NO_PORT:-}" != "1" ]]; then
-  if PICKED_PORT="$(pick_port "${CB_PORT:-49211}")"; then
-    PORT_ARGS=(--port "$PICKED_PORT")
-  else
-    echo "[cb_run] ⚠️  ${CB_PORT:-49211} 起连续 40 个端口均被占用，回退 CLI 默认端口" >&2
-    PICKED_PORT=""
-  fi
+  PORT_ARGS=(--port 0)
+else
+  PORT_DESC="<off>"
 fi
 
 if [[ -z "${CODEBUDDY_API_KEY:-}" ]]; then
@@ -373,7 +358,7 @@ if ! : > "$LOG_FILE" 2>/dev/null; then
 fi
 chmod 600 "$LOG_FILE" 2>/dev/null || true
 
-echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=${PICKED_PORT:-<default>} auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?') log=$LOG_FILE extract=${EXTRACT_TAG:-<off>} verdict=$([[ "$VERDICT_OPT" == "1" ]] && echo on || echo off) tools=$TOOLS_DESC bg=${BG_NAME:-<none>} wt=${WORKTREE:-<none>} timeout=${TIMEOUT_SECS:-<none>}" >&2
+echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=$PORT_DESC auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?') log=$LOG_FILE extract=${EXTRACT_TAG:-<off>} verdict=$([[ "$VERDICT_OPT" == "1" ]] && echo on || echo off) tools=$TOOLS_DESC bg=${BG_NAME:-<none>} wt=${WORKTREE:-<none>} timeout=${TIMEOUT_SECS:-<none>}" >&2
 
 # 记录执行前日志目录状态，执行后只扫描新增日志（仍基于 ~/.codebuddy/logs，与 runs 日志分离）
 LOG_DIR="$HOME/.codebuddy/logs/$(date +%Y-%m-%d)"
@@ -451,7 +436,7 @@ elapsed=$(( $(date +%s) - START_TS ))
 # ---- --name 发射后不管：派发即返回，不等待会话结果 ----
 if [[ -n "$BG_NAME" ]]; then
   if [[ "$CB_EXIT" -ne 0 ]]; then
-    echo "[cb_run] --bg 派发失败（退出码 $CB_EXIT），派发输出如下:" >&2
+    echo "[cb_run] --bg 派发失败（退出码 ${CB_EXIT}），派发输出如下:" >&2
     cat "$LOG_FILE" >&2
     exit "$CB_EXIT"
   fi
@@ -501,8 +486,14 @@ elif [[ "$CB_EXIT" -ne 0 ]]; then
 elif [[ "$ALERT" == "1" ]]; then
   FINAL=3
 elif [[ -n "$EXTRACT_TAG" && -z "$BLOCK" ]]; then
-  echo "[cb_run] 抽取模式未找到闭合块（标记: $EXTRACT_TAG）" >&2
-  FINAL=93
+  if [[ "$REPORT_OPT" == "1" ]]; then
+    # --report 缺块退化为日志尾 40 行，不判 93（沿用 CB 自己的退出码，下方输出侧处理）
+    :
+  else
+    # --extract 显式指定了标记却没找到：保持严格语义，报 93
+    echo "[cb_run] 抽取模式未找到闭合块（标记: ${EXTRACT_TAG}）" >&2
+    FINAL=93
+  fi
 fi
 
 # ---- 输出：--verdict 判决摘要；--extract/--report 块+元信息；旧模式全量打屏 ----
@@ -637,7 +628,24 @@ PYEOF
     printf 'LOG=%s\n' "$LOG_FILE"
   fi
 elif [[ -n "$EXTRACT_TAG" ]]; then
-  [[ -n "$BLOCK" ]] && printf '%s\n' "$BLOCK"
+  if [[ -z "$BLOCK" && "$REPORT_OPT" == "1" ]]; then
+    # --report 缺块退化：日志尾 40 行 + 提示行（退出码沿用 CB 自己的）
+    printf '…[未检测到 CB REPORT 块，以下为日志尾部 40 行；完整内容见 log=%s]\n' "$LOG_FILE"
+    tail -40 "$LOG_FILE"
+  elif [[ -n "$BLOCK" ]]; then
+    if [[ "$REPORT_OPT" == "1" ]]; then
+      # --report：40 行硬上限；--extract 自定义标记保持全量旧行为
+      block_lines="$(printf '%s\n' "$BLOCK" | awk 'END{print NR}')"
+      if [[ "$block_lines" -gt 40 ]]; then
+        printf '%s\n' "$BLOCK" | head -40
+        printf '…[已截断：原 %s 行，仅显示前 40；完整内容见 log=%s]\n' "$block_lines" "$LOG_FILE"
+      else
+        printf '%s\n' "$BLOCK"
+      fi
+    else
+      printf '%s\n' "$BLOCK"
+    fi
+  fi
   printf 'rc=%s elapsed=%ss lines=%s\n' "$CB_EXIT" "$elapsed" "$LINES"
   printf 'log=%s\n' "$LOG_FILE"
 else
