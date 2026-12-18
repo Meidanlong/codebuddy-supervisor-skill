@@ -16,7 +16,7 @@ description: 以"监督者模式"调用本机 CodeBuddy CLI 执行编码任务�
 | 角色 | 做什么 | 用什么 |
 |---|---|---|
 | **你（用户 / 需求与拍板方）** | 提需求、定业务方向、确认不可逆/高风险操作 | 拍板与确认，不参与执行细节 |
-| **CodeBuddy（Worker / 设计与实现方）** | 读代码、**设计方案**、改代码、跑 shell/git/测试、自测、汇报证据 | 默认由 `pick_model.sh` 当次解析，解析失败兜底 `glm-5.3-flash`，详见「模型配置」表 |
+| **CodeBuddy（Worker / 设计与实现方）** | 读代码、**设计方案**、改代码、跑 shell/git/测试、自测、汇报证据 | 一律 `CB_MODEL=glm-5.3-flash`（性价比最高快模型），不做按任务类型的模型路由，详见「模型口径」 |
 | **Doubao（Router / 我）** | 拆模块、决策并发、派发、审方案、验收、整合 | 花在判断与编排上，不碰文件系统、不做设计 |
 
 ### 为什么 Router 不做设计（架构约束，不是谦虚）
@@ -185,20 +185,22 @@ description: 以"监督者模式"调用本机 CodeBuddy CLI 执行编码任务�
 
 **批次闸门（10~15 分钟）**：一批 = **1~3 个强相关步骤**、预计 **10~15 分钟**内可完成，一次性派发、一次性验收；批内步骤必须强相关（同一模块或同一验收目标），无关的活不塞进同一批。**每批指令必须自带可跑的验证命令**（编译、测试、grep 核对均可），验收看命令证据不看自述。超时仍未返回新证据即视为该批卡住，按「超时主动排查」处理：打回缩小范围、拆成更细的批再派，不在原地死等。只有任务性质决定 15 分钟内不可能完成的真长任务（AI 视频生成、大批量转码、完整测试套件、镜像构建等）才走「长任务等待策略」的后台 + cron 兜底，不能用长任务名义逃避批次闸。
 
-派发命令（模型默认动态选型，见「模型配置」表；验收统一带 `--verdict`，见「证据包」小节）：
+派发命令（模型口径见「模型口径」节：统一 `CB_MODEL=glm-5.3-flash`；验收统一带 `--verdict`，见「证据包」小节）：
 
 ```bash
 # 前置：本机必需（口径见「硬约束 → 运行环境」；安装路径按实际调整）
 export PATH="$HOME/.nvm/versions/node/v22.22.0/bin:$PATH"
 # 认证走钥匙串登录态，不要 source .env.local 注入 CODEBUDDY_API_KEY（会 401 强制登出）
 
-# 手写原生命令时补 --model（取值见「模型配置」表）；用 cb_run.sh 则自动选
-cd <项目目录> && codebuddy -p --port 0 --output-format text --dangerously-skip-permissions --autocompact auto --model <动态选型结果> \
+# 手写原生命令时补 --model（取值见「模型口径」）；用 cb_run.sh 则按上面口径显式 CB_MODEL
+cd <项目目录> && CB_MODEL=glm-5.3-flash codebuddy -p --port 0 --output-format text --dangerously-skip-permissions --autocompact auto \
   --session-id <业务方向 session 名，见「Session 管理」> \
   "<批次任务描述（含该批验收命令）；如涉及 push 到共享/受保护分支，先与用户确认意图再执行>"
 ```
 
-> 或者直接用 `scripts/cb_run.sh --exec "<任务>"`，它已内置 `--port 0` 自动端口、nvm node 前置与动态选型；登录态需你先在终端完成一次。
+> 或者直接用 `scripts/cb_run.sh --exec "<任务>"`，它已内置 `--port 0` 自动端口与 nvm node 前置；登录态需你先在终端完成一次。
+>
+> **分叉续跑**：前序探索很重、后续要多路互斥写时，用 `CB_FORK=1` + `--session-id <已探索的 session>` 派发——脚本自动追加 `--resume --fork-session`，从该 session 分叉出全新 session 继续跑，各路互不污染原 session 的上下文（两个 flag 均已确认 CLI 支持）。
 
 > **`--dangerously-skip-permissions` 不能省。** `-p` 是非交互模式，没有弹窗让人点"同意"，
 > 所以凡是需要授权的操作（写文件、执行命令）一律被**静默拦截**——CodeBuddy 会回报"已完成"，
@@ -308,7 +310,7 @@ cd <项目目录> && codebuddy -p --port 0 --output-format text --dangerously-sk
 - **串行合并**：并行结果由**一个会话串行**逐个合并进主分支，不多头合并；**合并冲突仍人工确认**，不自动解。
 - **端口交给内核分配**：统一 `--port 0`，由系统分配空闲端口，天然无竞态。**不要自己写端口探测**——探测和真正 bind 之间有窗口期，两路并行必抢同一端口。已实测两路并发零 `EADDRINUSE`。
 - **`--name` 发射后不管**：`cb_run.sh --name <名>` 透传 `--bg --name`，派发即返回（stdout 首行 `BG=<名> LOG=<路径>`），进度用 `codebuddy ps` 查，日志在 `~/.codebuddy/runs/`。
-- **限额提醒**：免费档 429 按账号限流，并发会更快打满限额；超额按「模型配置」切 `CB_MODEL`（如 `glm-5.3-flash`）。
+- **限额提醒**：免费档 429 按账号限流，并发会更快打满限额；撞限额退避排队，不自行换档（模型口径见「模型口径」节）。
 - **并发不省我的审核量**：三路并行我要审三份方案、三份验收，省钱靠的是「执行纪律」那一节，不靠并发。
 
 ---
@@ -355,8 +357,8 @@ cd <项目目录> && codebuddy -p --port 0 --output-format text --dangerously-sk
 命令里写表里查到的 session 名：
 
 ```bash
-# 模型取动态选型结果；也可显式写 --model <模型名>
-codebuddy -p --port 0 --model "$(<skill根>/scripts/pick_model.sh)" --session-id drama-pipeline --output-format text "<任务描述>"
+# 模型一律显式 CB_MODEL=glm-5.3-flash（口径见「模型口径」）；也可原生写 --model glm-5.3-flash
+CB_MODEL=glm-5.3-flash codebuddy -p --port 0 --session-id drama-pipeline --output-format text "<任务描述>"
 ```
 
 **不硬编码**：不要把某个 session 名写死在通用命令/脚本模板里当常量（`scripts/cb_run.sh` 这类），也不要每次临时拍脑袋编一个——一律以 `references/sessions.md` 查到的为准。
@@ -407,7 +409,7 @@ jq -s '[.[] | select(.type != "model-usage")
 
 ### 1. 选模型
 
-用 `--model` 指定，**选哪个模型见「硬约束 > 模型配置」表**，不在这里重复。速记：一切任务默认走动态选型（当前是免费档），撞限额才切兜底。
+用 `--model` 指定，**取值见「硬约束 > 模型口径」**，不在这里重复。速记：一律 `CB_MODEL=glm-5.3-flash`，不做任务类型路由，不自行升级档位。
 
 ### 2. 能并行就并行，但该串行的必须串行
 
@@ -474,7 +476,7 @@ CodeBuddy 的 agent 循环里，**每次工具调用都会触发一轮新的模�
 
 ### 5. 模型选择
 
-用哪个模型见「硬约束 > 模型配置」表。反正默认都是免费档，一次派完就行，不用拆两次选模型。
+用哪个模型见「硬约束 > 模型口径」：一律 `CB_MODEL=glm-5.3-flash`，不做任务类型路由，一次派完就行。
 
 ## 硬约束
 
@@ -505,30 +507,23 @@ CodeBuddy 报回来的技术问题——**直接让它自己修了继续，不�
 CodeBuddy 报回的环境类问题（缺依赖、路径错、命令拼错、网络重试等）由它自行修，**同一问题自修不超过 2 次**。第 3 次仍失败就不要再试，输出一份**紧凑升级包**打屏给我：①原始报错（末几行）②已试的 2 种修法与结果③当前卡点④建议下一步。我据此判断是转你拍板还是换思路。
 **计数分离**：这里的"自修次数"与"需要你确认的次数"是两套账——自修 2 次内不问用户；一旦升级到用户，按业务流程另算一次确认，不要把自修次数混进"已问过 N 次"里，也不要因为自修失败就直接替用户拍板业务决策。
 
-### 模型配置（改模型只改这里）
+### 模型口径（统一快模型，不做路由）
 
-**不写死任何模型名。** 默认档由 `scripts/pick_model.sh` 在派发前动态决定：读本机账号级模型目录，取**倍率最低的一档**（即性价比最高），同档内按 `isDefault` → 上下文窗口大 → 支持工具调用 排序。结果按天缓存，每天只解析一次。
+**CB 一律用性价比最高的快模型：派发统一显式 `CB_MODEL=glm-5.3-flash`（x0.08）。不做按任务类型的模型路由**——不为「复杂任务」换高倍率档、不按任务类型分档选型；省下的是选型判断与路由出错成本，慢一点但省心且省额度。
 
 | 用途 | 模型 | 倍率 | 什么时候用 |
 |---|---|---|---|
-| **默认（文本 / 编码 / 看图）** | **动态选型** `scripts/pick_model.sh` | 当日最低档（通常 x0.00 免费） | 查状态、读日志、写代码、改文件、跑测试、看截图，全走这一档，不主动换 |
-| **兜底（显式切）** | `glm-5.3-flash` | x0.08 | 默认档撞每日限额时，`CB_MODEL=glm-5.3-flash` 显式指定 |
-| **高质量（显式切）** | `hy4std` | x0.29 | 复杂重构 / 深度推理，用户点名才上 |
-| **文生图 / 图生图** | 按需 `--text-to-image-model` / `--image-to-image-model` | - | 用户要求生成/编辑图片时 |
+| **全部派发（文本 / 编码 / 看图）** | `CB_MODEL=glm-5.3-flash` | x0.08 | 查状态、读日志、写代码、改文件、跑测试，一律这一档，不主动换 |
+| **用户点名的高质量档** | `hy4std` 等 | x0.29+ | **仅用户显式点名**才上，Router 不自行升级 |
 
 **规则：**
-1. 默认档一律走动态选型，不在这里硬编码模型名——档位和命名随服务端调整，写死就会像 `hy3` 那样突然 400。
-2. 撞限额或需要更强能力时，用 `CB_MODEL=<模型>` 或位置参数第 3 位**显式**指定，不要改脚本默认值。
-3. 高倍率档（`hy4std` x0.29 / `deepseek-v4-pro` / `kimi-k3-2` / `glm-5.3` / `space-bunny` x0.08）默认不用，用户点名才上。
-4. 用户明确点名某个模型 → 用用户指定的。
-5. **`hy3` 已停用**：企业账号调用直接返回 `400 model [hy3] is not allowed for user type [enterprise_user]`（2026-12-14 实测）。凡见旧文档写 `hy3`，按动态选型处理即可。
+1. 派发统一显式 `CB_MODEL=glm-5.3-flash`；用户明确点名某个模型 → 用用户指定的。
+2. 不做按任务类型的模型路由；任务太难靠拆小与精确指令解决，不靠换贵模型。
+3. 撞限额退避排队，不并发抢占、不自行换档。
+4. `scripts/pick_model.sh` **保留现状不删**：`cb_run.sh` 在未显式指定 `CB_MODEL` 时仍会动态选型兜底（取倍率最低档、按天缓存），但**派发口径统一为显式 `CB_MODEL=glm-5.3-flash`**，文档不再建议「按任务类型选模型」。
+5. `hy3` 已停用：企业账号调用直接 `400 model not allowed`（2026-12-14 实测）。凡见旧文档写 `hy3`，按本节口径处理。
 
-**选型脚本的边界：**
-- 数据源 `~/.codebuddy/local_storage/entry_*.info`；该目录有几十个 entry，只有部分含模型表，脚本按 mtime 从新到旧逐个探测。
-- 缓存 `<skill根>/.cache/model`（已 gitignore），格式「日期 模型名」，当日有效；换机器或想立刻跟一次服务端调整，跑 `scripts/pick_model.sh --refresh`。
-- **取不到时输出为空、退出码 1**，`cb_run.sh` 会**省略 `--model`** 交给 CLI 自己的默认，不会因为选不出来就派发失败。
-
-> 倍率/价格随时变，以本机 `~/.codebuddy/local_storage/entry_*.info` 实时查询为准；选型逻辑详见 `references/models.md`。
+> 倍率/价格随时变，以本机 `~/.codebuddy/local_storage/entry_*.info` 实时查询为准；档位明细见 `references/models.md`。
 
 ### 工作目录
 
@@ -568,7 +563,7 @@ CodeBuddy 报回的环境类问题（缺依赖、路径错、命令拼错、网�
 
 1. `codebuddy` 终端跑一次 → `/login` 完成登录（不做会整轮被门禁 block）。
 2. PATH 前置 nvm node（`codebuddy` 的 shebang 是 `env node`，不前置会被内置 node 抢）。
-3. `scripts/pick_model.sh --refresh` 探测一次模型表，确认能取到当日最低档。
+3. `scripts/pick_model.sh --refresh` 探测一次模型表（兜底选型可用；派发口径仍统一显式 `CB_MODEL=glm-5.3-flash`，见「模型口径」）。
 4. `scripts/cb_run.sh --exec "打印当前目录"` 跑通，看到 `=== CB REPORT ===` 块。
 5. 确认端口段没被占：`lsof -nP -iTCP:<起始端口>-<起始端口+40> -sTCP:LISTEN` 为空。
 6. 建好 `docs/cb-changelog.md`（空文件即可，见下节）。
@@ -652,7 +647,9 @@ CodeBuddy 报回的环境类问题（缺依赖、路径错、命令拼错、网�
 
 - **cron 不是免费的**：每次 cron 唤醒都过一次 LLM，所以间隔别太短（≥10 分钟一次），别每分钟轮询。`Wait` sleep 阶段才是真零 token。
 
-**用 `.done` / 阻塞等待，取代轮询 stdout**：`cb_run.sh` 完成后会在日志旁原子写 `<日志>.done`（含 rc/elapsed/lines）。等 CB 时优先 `TaskOutput block=true` 阻塞等返回，或检查 `.done` 是否出现；不要循环 `tail` 日志 / 反复 `sleep` 轮询 stdout。`.done` 出现即代表整轮已收尾（含黑名单扫描与退出码判定），此时再读结果，避免读到半截输出。真长任务走本节后台 + cron 兜底，cron 唤醒后同样先查 `.done` 再判断。
+**用 `.done` / 阻塞等待，取代轮询 stdout**：`cb_run.sh` 完成后会在**真实运行日志旁**原子写 `<日志>.done`（含 rc/elapsed/lines/turns）。runlog 路径从 `cb_run.sh` stderr 首行的 `log=...` 解析，等 CB 就一条阻塞：`until [ -f "<runlog>.done" ]; do sleep 20; done`。🔴 **禁止去盯 `/tmp` 下重定向 stdout 的 `.done`**——那个文件不存在（`.done` 只写在 runlog 旁），2026-12 实测因此空等 7 分钟。`.done` 出现即代表整轮已收尾（含黑名单扫描与退出码判定），此时再读结果，避免读到半截输出。真长任务走本节后台 + cron 兜底，cron 唤醒后同样先查 runlog 旁的 `.done` 再判断。
+
+**成本度量**：每次派发收尾，把一行成本记录追加进该任务的 evidence（字段：`ts | 任务 | session | rc | elapsed_s | turns | in_tokens | out_tokens | log`；elapsed/turns 取自 `.done`，token 取自 `--verdict` json 或 session jsonl 末次 usage，取不到记 `n/a`），供周期复盘。
 
 ## 超时主动排查（监督方主动诊断卡住的执行）
 
@@ -672,9 +669,9 @@ CodeBuddy 执行**超过预期时长仍无新进展 / 无新证据**时，豆包
 - **`Authentication required` 先查登录态，不要查 Key（2026-12-14 实测修正）**：新版 CLI 在内置的 UserPromptSubmit 门禁里校验平台登录态，缺了整轮 block。**注入 `CODEBUDDY_API_KEY` 不但救不了，反而会把登录态顶掉**——Key 只对模型接口有效，平台接口 `runtime-proxy/audits` 会 401 → 强制 logout → 门禁拦截。已验证无效的六条路：换 `--model`、`--setting-sources local`、`--settings '{"hooks":{}}'`、`CODEBUDDY_INTERNET_ENVIRONMENT=internal`、`CODEBUDDY_FORCE_LITE_WB_BUNDLE=1`、降级 CLI 到 2.170.0（门禁是 CLI 内置，与版本无关）。正解只有一条：终端里 `codebuddy` → `/login` 完成一次登录，然后从应用派生进程派发即可。
 - **`-p` 模式下光加 `--permission-mode bypassPermissions` 不够**：非交互模式必须额外加 `--dangerously-skip-permissions`（或 `-y`），否则文件写、命令执行等需要授权的操作全被**静默拦截**，CodeBuddy 看似跑完了但实际什么都没改。**这是最隐蔽的坑**——它不报错、不失败，验收时才发现改动没落盘。正确模板见第 4 步命令示例。
 - **CodeBuddy 在 `-p` 模式下遇到需要确认的操作会直接失败而不是等待**，方案阶段用 `dontAsk` 保证它只读不卡壳。
-- **免费档模型有每日调用上限**，撞到限额不可用时切兜底 `glm-5.3-flash`（见「模型配置」表）。
+- **免费档模型有每日调用上限**，撞限额退避排队，不自行换档（模型口径见「模型口径」节）。
 - **不要改 `~/.codebuddy/settings.json` 的默认模型**，那是用户自己开 TUI 时的偏好；我只在派发命令时显式 `--model`。
-- **`cb_run.sh` 已内置 `--port 0`、nvm node 前置与动态选型**，直接 `scripts/cb_run.sh --exec "<任务>"` 即可，不用手工带参数（登录态除外，需先 `/login`）。上游曾记录「包装脚本对长指令 prompt 会返回空」，本机实测（codebuddy 2.183.0）`--plan` / `--exec` 带长指令均正常返回；若再遇到返回空，改用原生 `codebuddy -p` 并保留前述前置。
+- **`cb_run.sh` 已内置 `--port 0` 与 nvm node 前置**，直接 `CB_MODEL=glm-5.3-flash scripts/cb_run.sh --exec "<任务>"` 即可，不用手工带参数（登录态除外，需先 `/login`）。上游曾记录「包装脚本对长指令 prompt 会返回空」，本机实测（codebuddy 2.183.0）`--plan` / `--exec` 带长指令均正常返回；若再遇到返回空，改用原生 `codebuddy -p` 并保留前述前置。
 - **验收口径见「角色分工」铁律3**：CodeBuddy 自报"完成"不算数，必须让它贴关键证据（文件片段 / 命令输出 / 测试结果）我据此核对。
 - **不可逆操作先验用户意图（规则见「不可逆操作：push 前先确认用户意图」章节）**：push / force push / 共享受保护分支，不要自作主张，也不要尝试拆命令/换脚本/提权绕过系统安全策略。
 - **不要替 CodeBuddy 规划执行步骤（完整口径见「阶段2：商讨方案」关键句）**：我只转述用户目标、不教它跑什么命令与顺序，让它自己决定，我审思路与结果。

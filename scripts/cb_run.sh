@@ -62,6 +62,11 @@
 #   CB_NODE_BIN_DIR  指定 node 的 bin 目录，默认自动优先用 nvm 最新版
 #   CB_TOOLS         工具白名单：未设=注入 --tools "Read,Write,Edit,Grep,Glob,Bash"（省轮次）；
 #                    =default 不加该参数（全量工具，旧行为）；其他值原样透传
+#   CB_FORK=1        与 --session-id 同时使用时追加 --resume --fork-session：
+#                    从该 session 分叉出一个新 session 继续跑，原 session 保持不动
+#                    （适用于「前序探索很重、后续要多路互斥写」的场景——各路从同一探索成果分叉，
+#                    互不污染；两个 flag 均已确认 CLI 支持，实测见 references/lessons-learned.md）；
+#                    未设或未给 --session-id 时行为不变。
 #   环境里已存在的变量优先，不会被 .env.local 覆盖
 #
 # 为什么需要这些:
@@ -358,7 +363,16 @@ if ! : > "$LOG_FILE" 2>/dev/null; then
 fi
 chmod 600 "$LOG_FILE" 2>/dev/null || true
 
-echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} port=$PORT_DESC auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?') log=$LOG_FILE extract=${EXTRACT_TAG:-<off>} verdict=$([[ "$VERDICT_OPT" == "1" ]] && echo on || echo off) tools=$TOOLS_DESC bg=${BG_NAME:-<none>} wt=${WORKTREE:-<none>} timeout=${TIMEOUT_SECS:-<none>}" >&2
+# CB_FORK=1 + --session-id → 分叉：--resume 续该 session、--fork-session 落到新 session id，
+# 原 session 历史不被污染（CLI --help 已确认两 flag 存在）；两者缺一则不加（旧行为）
+FORK_ARGS=()
+FORK_DESC="<off>"
+if [[ "${CB_FORK:-}" == "1" && -n "$SESSION_ID" ]]; then
+  FORK_ARGS=(--resume --fork-session)
+  FORK_DESC="resume+fork"
+fi
+
+echo "[cb_run] mode=$MODE model=${MODEL:-<cli-default>}($MODEL_SOURCE) cwd=$CWD session=${SESSION_ID:-<none>} fork=$FORK_DESC port=$PORT_DESC auth=$([[ -n "${CODEBUDDY_API_KEY:-}" ]] && echo api-key || echo login-state) node=$(command -v node 2>/dev/null || echo '?') log=$LOG_FILE extract=${EXTRACT_TAG:-<off>} verdict=$([[ "$VERDICT_OPT" == "1" ]] && echo on || echo off) tools=$TOOLS_DESC bg=${BG_NAME:-<none>} wt=${WORKTREE:-<none>} timeout=${TIMEOUT_SECS:-<none>}" >&2
 
 # 记录执行前日志目录状态，执行后只扫描新增日志（仍基于 ~/.codebuddy/logs，与 runs 日志分离）
 LOG_DIR="$HOME/.codebuddy/logs/$(date +%Y-%m-%d)"
@@ -385,6 +399,7 @@ CB_CMD=(codebuddy -p \
   "${PERM_ARGS[@]}" \
   --autocompact auto \
   "${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"}" \
+  "${FORK_ARGS[@]+"${FORK_ARGS[@]}"}" \
   "${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"}" \
   "${TOOLS_ARGS[@]+"${TOOLS_ARGS[@]}"}" \
   "${WORKTREE_ARGS[@]+"${WORKTREE_ARGS[@]}"}" \

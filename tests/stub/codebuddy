@@ -20,6 +20,11 @@ if [[ "${STUB_ECHO_PROMPT:-0}" == "1" ]]; then
   printf 'PROMPT_ECHO: %s\n' "$last"
 fi
 
+# argv 透传用例：把收到的全部参数回显在一行，供断言 --resume/--fork-session 等 flag 组装
+if [[ "${STUB_ECHO_ARGS:-0}" == "1" ]]; then
+  printf 'ARGS_ECHO: %s\n' "${args[*]}"
+fi
+
 # CB REPORT 块用例
 case "${STUB_REPORT:-none}" in
   full)

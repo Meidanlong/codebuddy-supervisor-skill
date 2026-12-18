@@ -19,17 +19,13 @@
 - **经验沉淀闭环**：每次任务后把踩坑与有效做法沉淀进 `references/lessons-learned.md`，下次执行前先查。
 - **执行超期主动排查根因**：CodeBuddy 长时间无进展时，豆包主动诊断（空转 / 卡凭证 / 超能力 / 沙箱网络）并修正再继续，不干等。
 
-## 模型配置
+## 模型口径
 
-CodeBuddy CLI 支持灵活配置底层模型（与 `SKILL.md` 模型表、`references/models.md` 一致）。**默认档不写死模型名，派发前动态选型**：
+**CB 一律用性价比最高的快模型（当前 `CB_MODEL=glm-5.3-flash`，x0.08），不做按任务类型的模型路由**——派发命令统一显式 `CB_MODEL=glm-5.3-flash`，不为「复杂任务」换高倍率档，省下的是选型判断与路由出错成本。
 
-- **默认（文本 / 编码 / 看图）：动态选型** —— `scripts/pick_model.sh` 读本机账号级模型目录，取**倍率最低的一档**（性价比最高），同档内按 `isDefault` → 上下文窗口大 → 支持工具调用 排序。结果按天缓存在 `<skill根>/.cache/model`，每天只解析一次；`--refresh` 立即重新解析。
-- **取不到模型表时**：脚本不输出内容，`cb_run.sh` 会省略 `--model`，交给 CLI 自己的默认——不会因为选不出来就派发失败。
-- **兜底 `glm-5.3-flash`**：x0.08。默认档撞每日限额时，用 `CB_MODEL=glm-5.3-flash` 显式切。
-- **高质量 `hy4std`**：x0.29，复杂重构 / 深度推理，用户点名才上。
-- **不用其他高倍率档**（`deepseek-v4-pro` / `kimi-k3-2` / `glm-5.3` / `space-bunny`），除非用户显式点名。
-
-> 为什么不再写死：`hy3` 曾长期作为默认档，服务端调整后企业账号直接 `400 model not allowed`，写死的模型名会突然全线失败。动态选型让档位跟服务端走，文档不承担涨价/下架风险。
+- `scripts/pick_model.sh` 保留现状不删：`cb_run.sh` 在未显式指定 `CB_MODEL` 时仍会动态选型兜底，但**派发口径统一为显式 `CB_MODEL=glm-5.3-flash`**。
+- 撞每日限额时退避排队，不并发抢占；确需换模型只能由用户点名（如高质量 `hy4std` x0.29），Router 不自行升级档位。
+- 详细档位与倍率见 [`references/models.md`](references/models.md)。
 
 其他接入方式：
 
@@ -52,8 +48,13 @@ CodeBuddy CLI 支持灵活配置底层模型（与 `SKILL.md` 模型表、`refer
 | `--report` | 等价于 `--extract "CB REPORT"`；与 `--extract` 互斥。 |
 | `--timeout <秒>` | 超时杀进程组（优先 setsid，缺失走 python3 `os.setsid`，都不可用则降级并 WARN），退出码 92。 |
 | `--prompt-file <文件>` | 从文件读任务描述（支持中文多行），与位置任务描述互斥。 |
+| `CB_FORK=1`（环境变量） | 与 `--session-id` 同用时追加 `--resume --fork-session`：从该 session 分叉一个新 session 继续跑，原 session 不被污染；适合「前序探索重、后续多路互斥写」。两个 flag 均已确认 CLI 支持。 |
 
-退出码（优先级 **92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0**）：`0` 正常；`2` 参数错误；`3` 黑名单命中；`92` 超时；`93` 显式抽取且 CB 退出码 0 但缺闭合块；其余非零码原样透传 CB。`--exec` 注入的 8 行 CB REPORT 约定仅提示，不带 `--extract/--report` 时缺块不判失败。完成后原子写 `<日志>.done`，供外部阻塞等待/判定、替代轮询 stdout。
+退出码（优先级 **92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0**）：`0` 正常；`2` 参数错误；`3` 黑名单命中；`92` 超时；`93` 显式抽取且 CB 退出码 0 但缺闭合块（`--report` 缺块不判 93，退化为日志尾 40 行）；其余非零码原样透传 CB。`--exec` 注入的 8 行 CB REPORT 约定仅提示，不带 `--extract/--report` 时缺块不判失败。完成后原子写 `<日志>.done`，供外部阻塞等待/判定、替代轮询 stdout。
+
+**等待口径（防空等）**：`.done` 永远写在**真实运行日志旁**（`~/.codebuddy/runs/.../<日志>.done`，路径从 `cb_run.sh` stderr 首行的 `log=...` 解析）；`/tmp` 下重定向 stdout 的文件旁**没有** `.done`，盯它只会空等（2026-12 实测空等 7 分钟的根因）。优先一次阻塞：`until [ -f "<runlog>.done" ]; do sleep 20; done`。
+
+**成本度量**：每次派发把一行成本记录追加进该任务的 evidence（字段约定：`ts | 任务 | session | rc | elapsed_s | turns | in_tokens | out_tokens | log`；elapsed/turns 取自 `.done`，token 取自 `--verdict` 的 json 或 session jsonl 末次 usage，取不到记 `n/a`），供周期复盘。
 
 **日志安全**：`~/.codebuddy/runs` 目录 700、文件 600，不进任何 git。日志**可能含凭证、命令、路径等敏感信息，脚本不自动清理**，按需手动清理：
 
@@ -78,11 +79,11 @@ doubao-supervises-codebuddy/
 ├── SKILL.md              # 豆包侧技能定义（含三层协作 / 三步审核法 / 经验沉淀闭环）
 ├── README.md             # 本文件
 ├── scripts/
-│   ├── cb_run.sh         # 调用 CodeBuddy CLI 的封装脚本（动态选型 + 落盘/抽取/超时）
+│   ├── cb_run.sh         # 调用 CodeBuddy CLI 的封装脚本（动态选型 + 落盘/抽取/超时/CB_FORK 分叉）
 │   ├── pick_model.sh     # 动态选型：取最低倍率档，按天缓存到 .cache/model
 │   └── fetch_pricing.sh  # 抓取官方定价页、抽取价格关键词
 ├── tests/
-│   ├── run.sh            # 回归测试（9 组用例，隔离环境）
+│   ├── run.sh            # 回归测试（10 组用例，隔离环境）
 │   └── stub/codebuddy    # CLI 替身，隔离真实凭证与 CLI
 └── references/
     ├── models.md         # 模型档位与成本参考（不写死价格）

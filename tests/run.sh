@@ -103,17 +103,22 @@ assert_eq "$rc" "0" "用例3b 未闭合尾块不判失败"
 assert_grep 'SUMMARY: only-complete' "$out" "用例3b 输出完整块"
 assert_nogrep 'should-be-ignored' "$out" "用例3b 未闭合尾块被忽略"
 
-# 用例4：缺块 93 + 不带 extract 时缺块不失败
+# 用例4：--report 缺块不判 93（退化为日志尾 40 行 + 提示行，退出码沿用 CB 的）；
+#        显式 --extract 缺块仍判 93
 h="$TMP/c4"; out="$TMP/c4.out"; err="$TMP/c4.err"
 cb "$h" STUB_REPORT=none -- --exec "缺块任务" --report >"$out" 2>"$err"; rc=$?
-assert_eq "$rc" "93" "用例4 缺闭合块退出码 93"
-assert_grep '^rc=0 ' "$out" "用例4 CB 退出码为 0"
+assert_eq "$rc" "0" "用例4 --report 缺块不判 93（沿用 CB 退出码）"
+assert_grep '未检测到 CB REPORT 块' "$out" "用例4 --report 缺块退化提示行"
 assert_nogrep 'CB REPORT BEGIN' "$out" "用例4 无块输出"
 
 h="$TMP/c4b"; out="$TMP/c4b.out"; err="$TMP/c4b.err"
 cb "$h" STUB_REPORT=none -- --exec "缺块不判失败任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例4b 无 extract 缺块不失败"
 assert_grep 'STUB_DONE' "$out" "用例4b 全量输出正常"
+
+h="$TMP/c4c"; out="$TMP/c4c.out"; err="$TMP/c4c.err"
+cb "$h" STUB_REPORT=none -- --exec "显式抽取缺块任务" --extract NOPE >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "93" "用例4c 显式 --extract 缺块退出码 93"
 
 # 用例5：超时 92 + 孙进程无残留（python3 setsid trampoline 建组）
 h="$TMP/c5"; out="$TMP/c5.out"; err="$TMP/c5.err"
@@ -185,6 +190,23 @@ cb "$h" -- --help >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例9 --help 退出码 0"
 assert_grep '--timeout' "$out" "用例9 help 含新参数"
 assert_grep '92' "$out" "用例9 help 含退出码说明"
+
+# 用例10：CB_FORK=1 + --session-id → 追加 --resume --fork-session；缺一不加
+h="$TMP/c10"; out="$TMP/c10.out"; err="$TMP/c10.err"
+cb "$h" STUB_ECHO_ARGS=1 CB_FORK=1 -- --exec "分叉任务" --session-id fork-me >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例10 CB_FORK 退出码"
+assert_grep 'ARGS_ECHO: .*--resume --fork-session' "$out" "用例10 CB_FORK=1+session 追加 --resume --fork-session"
+assert_grep 'fork=resume+fork' "$err" "用例10 诊断行显示 fork=resume+fork"
+
+h="$TMP/c10b"; out="$TMP/c10b.out"; err="$TMP/c10b.err"
+cb "$h" STUB_ECHO_ARGS=1 CB_FORK=1 -- --exec "分叉无session任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例10b CB_FORK 无 session 退出码"
+assert_nogrep '[-]-resume' "$out" "用例10b CB_FORK=1 无 session 不加 --resume"
+
+h="$TMP/c10c"; out="$TMP/c10c.out"; err="$TMP/c10c.err"
+cb "$h" STUB_ECHO_ARGS=1 -- --exec "无FORK任务" --session-id no-fork >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例10c 无 CB_FORK 退出码"
+assert_nogrep '[-]-fork-session' "$out" "用例10c 未设 CB_FORK 不加 --fork-session"
 
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
 if [[ "$FAIL" -gt 0 ]]; then
