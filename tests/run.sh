@@ -208,6 +208,18 @@ cb "$h" STUB_ECHO_ARGS=1 -- --exec "无FORK任务" --session-id no-fork >"$out" 
 assert_eq "$rc" "0" "用例10c 无 CB_FORK 退出码"
 assert_nogrep '[-]-fork-session' "$out" "用例10c 未设 CB_FORK 不加 --fork-session"
 
+# 用例11：文档口径回归（派发拓扑 / 一卡一件事 / 探针卡 / 断言表验收 已固化进文档）
+SKILL_MD="$ROOT/SKILL.md"; README_MD="$ROOT/README.md"; LESSONS_MD="$ROOT/references/lessons-learned.md"
+assert_grep '## 派发拓扑' "$SKILL_MD" "用例11 SKILL.md 含派发拓扑章节"
+assert_grep '一卡一件事' "$SKILL_MD" "用例11 SKILL.md 含一卡一件事"
+assert_grep '探针卡' "$SKILL_MD" "用例11 SKILL.md 含探针卡"
+assert_grep '验收断言表' "$SKILL_MD" "用例11 SKILL.md 含验收断言表"
+assert_grep '≤30 行' "$SKILL_MD" "用例11 SKILL.md 回执口径 ≤30 行"
+assert_grep 'CB_FORK=1' "$SKILL_MD" "用例11 SKILL.md 含 CB_FORK 分叉口径"
+assert_grep '派发拓扑' "$README_MD" "用例11 README.md 含派发拓扑摘要"
+assert_grep '≤60s' "$README_MD" "用例11 README.md 含探针卡口径"
+assert_grep '派发拓扑与验收口径同步进 CBS' "$LESSONS_MD" "用例11 lessons-learned 含同步沉淀条目"
+
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
 if [[ "$FAIL" -gt 0 ]]; then
   printf '失败用例: %s\n' "${FAILED_CASES[*]}"
