@@ -430,6 +430,58 @@ assert_nogrep '派 CB｜<批名>｜<session>' "$SKILL_MD" "用例22 SKILL.md 无
 assert_nogrep 'pass|fail|blocked' "$SKILL_MD" "用例22 SKILL.md 无旧 pass/fail/blocked 回执式样"
 assert_grep 'cache_read_input_tokens' "$DR" "用例22 daily_review.sh 用真实 cache 字段名"
 
+# ===== 用例23~：预估准确率闭环 + token 效率 + 优化回访 =====
+EH="$ROOT/scripts/est_hint.sh"
+assert_file "$EH" "用例23 est_hint.sh 存在"
+# 23a 样本 0：默认基线 + samples=0
+HZ="$TMP/estzero"; mkdir -p "$HZ/reviews"
+z0="$(env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$HZ" /bin/bash "$EH" --type edit 2>/dev/null)"
+assert_grep 'samples=0' <(printf '%s\n' "$z0") "用例23 样本0标 samples=0"
+assert_grep '默认基线 ≤8 min' <(printf '%s\n' "$z0") "用例23 edit 默认基线8"
+# 23b 5 条样本 → p50/p90
+HZ2="$TMP/estfive"; mkdir -p "$HZ2/reviews"
+printf '2026-12-19T01:00:00\tb1\tedit\t5\t300\n2026-12-19T02:00:00\tb2\tedit\t6\t420\n2026-12-19T03:00:00\tb3\tedit\t8\t600\n2026-12-19T04:00:00\tb4\tedit\t10\t660\n2026-12-19T05:00:00\tb5\tedit\t7\t480\n' > "$HZ2/reviews/estimates.tsv"
+z5="$(env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$HZ2" /bin/bash "$EH" --type edit 2>/dev/null)"
+assert_grep '^建议 ≤' <(printf '%s\n' "$z5") "用例23 样本≥5 出建议"
+assert_grep 'p50=' <(printf '%s\n' "$z5") "用例23 建议含 p50"
+assert_grep 'p90=' <(printf '%s\n' "$z5") "用例23 建议含 p90"
+assert_grep 'samples=5' <(printf '%s\n' "$z5") "用例23 建议含 samples=5"
+# 23c tsv 追加：cb_receipt --est/--type 后多一行且字段顺序正确
+HZ3="$TMP/estappend"; mkdir -p "$HZ3/reviews" "$HZ3/runs/2026-12-19"
+printf 'rc=0 elapsed=480s lines=3\n' > "$HZ3/runs/2026-12-19/030000-edit-111.log.done"; : > "$HZ3/runs/2026-12-19/030000-edit-111.log"
+env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$HZ3" /bin/bash "$CR" "$HZ3/runs/2026-12-19/030000-edit-111.log" --est 8 --type edit --batch T --result 通过 --artifact X --note N >/dev/null 2>&1
+assert_eq "$(wc -l < "$HZ3/reviews/estimates.tsv" | tr -d ' ')" "1" "用例23 tsv 追加1行"
+if awk -F'\t' '$2=="T"&&$3=="edit"&&$4=="8"&&$5=="480"{f=1} END{exit !f}' "$HZ3/reviews/estimates.tsv"; then
+  ok "用例23 tsv 字段顺序 ts/batch/type/est/actual"
+else
+  bad "用例23 tsv 字段顺序" "实际: $(cat "$HZ3/reviews/estimates.tsv")"
+fi
+# 23d 报告四节存在 + 预估节 n/a + 周对比行
+DREP2="$DRREV/review-2026-12-19.md"
+for sec in '## 预估准确率' '## token 效率' '## 昨日优化回访' '## 本机优化' '## 通用优化'; do
+  assert_grep "$sec" "$DREP2" "用例23 报告含节: $sec"
+done
+assert_grep 'n/a (samples=0)' "$DREP2" "用例23 预估节无样本写 n/a"
+assert_grep '周对比' "$DREP2" "用例23 报告含周对比行"
+assert_grep 'Router 侧' "$DREP2" "用例23 报告含 Router 侧代理"
+# 23e 标记段替换：手写段 md5 前后不变
+ESTDOC="$ROOT/references/estimates.md"
+if [[ -f "$ESTDOC" ]]; then
+  h1="$(awk '/^## 手写说明/{f=1}f' "$ESTDOC" | md5 -q)"
+  bash "$DR" --date 2026-12-19 >/dev/null 2>&1
+  h2="$(awk '/^## 手写说明/{f=1}f' "$ESTDOC" | md5 -q)"
+  assert_eq "$h2" "$h1" "用例23 AUTO 段刷新不动手写段"
+  assert_eq "$(grep -c '<!-- AUTO:EST -->' "$ESTDOC" | tr -d ' ')" "1" "用例23 AUTO 开始标记唯一"
+else
+  ok "用例23 estimates.md 不存在（非本仓库场景，跳过）"
+fi
+# 23f 文档条款 grep
+assert_grep '预估准确率' "$SKILL_MD" "用例23 SKILL.md 含预估准确率条款"
+assert_grep 'token 效率' "$SKILL_MD" "用例23 SKILL.md 含 token 效率条款"
+assert_grep 'Router 侧' "$SKILL_MD" "用例23 SKILL.md 含 Router 侧代理条款"
+assert_grep '昨日优化回访' "$SKILL_MD" "用例23 SKILL.md 含昨日优化回访条款"
+assert_grep '目标函数' "$SKILL_MD" "用例23 SKILL.md 含目标函数判据"
+
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
 if [[ "$FAIL" -gt 0 ]]; then
   printf '失败用例: %s\n' "${FAILED_CASES[*]}"

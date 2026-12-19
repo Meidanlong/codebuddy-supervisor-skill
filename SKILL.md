@@ -677,7 +677,12 @@ CodeBuddy 报回的环境类问题（缺依赖、路径错、命令拼错、网�
 
 ### 日度复盘（每日凌晨 00:30，并入「每日对话复盘」任务，绑定本机 MeicBook-2019；对比前一日 00:00–23:59）
 
-每天凌晨复盘**前一日**（口径 00:00–23:59，本地时区），把当日 CBS 派发记录聚合成一份 Markdown 报告，从数据里挖可复用项。脚本：`scripts/daily_review.sh --date <YYYY-MM-DD>`（省略 --date 默认昨日）。报告落在 `~/.codebuddy/reviews/review-<date>.md`，固定含 `## 本机优化`、`## 通用优化` 两节。
+每天凌晨复盘**前一日**（口径 00:00–23:59，本地时区），把当日 CBS 派发记录聚合成一份 Markdown 报告，从数据里挖可复用项。脚本：`scripts/daily_review.sh --date <YYYY-MM-DD>`（省略 --date 默认昨日）。报告落在 `~/.codebuddy/reviews/review-<date>.md`（≤120 行），固定含 `## 预估准确率`、`## token 效率`、`## 昨日优化回访`、`## 本机优化`、`## 通用优化` 各节。
+
+- **目标函数（「越来越准」判据）**：预估中位偏差逐周下降；每批计费 token 逐周下降；缓存命中率逐周上升。连续两周反向，复盘必须在「异常与反思」单列原因。报告「周对比」行给本周 vs 上周三项的方向与幅度。
+- **预估准确率闭环**：派发用 `cb_receipt.sh --est <分钟> --type <scan|edit|test|doc|fix>` 把 `ts<TAB>batch<TAB>type<TAB>est_min<TAB>actual_s` 追加进 `~/.codebuddy/reviews/estimates.tsv`（只追加、不去重、不改写）；派发前用 `scripts/est_hint.sh --type <type> [--n 20]` 取建议（样本 ≥5 给 p50/p90，否则默认基线 scan 5 / doc 5 / fix 6 / edit 8 / test 10）。报告「预估准确率」节给批次数、中位绝对偏差、超估次数、低估>50% 次数、按 type 的 p50/p90；无样本写 `n/a (samples=0)`，禁止编造。`references/estimates.md` 只刷新 `<!-- AUTO:EST -->` / `<!-- /AUTO:EST -->` 标记段，段外手写内容逐字不动。
+- **token 效率（双侧）**：Worker 侧指标进报告——每批平均计费 token、缓存命中率（缓存/摄入）、输出/摄入比，并单列「计费高但零产出」批次（rc=0 且无文件改动或 SUSPECT）。**Router 侧（我）无法直接计量 token，只做可测代理**：每批回执行数（应 ≤1）、报告总行数（应 ≤120）、大产物回贴行数（应为 0），写进报告；**不许编造 Router 的 token 数字**。
+- **优化与回访**：`## 本机优化`、`## 通用优化` 禁止留占位符，每次至少各 1 条（某类确无可落地写「无，原因：…」）；每条按「问题 → 证据（日志/数字）→ 改法 → 怎么验」四段式，禁止「建议优化一下」空话。`## 昨日优化回访` 列上一日每条优化 → 是否落地 → 指标前后对比；未落地写原因与新截止日。
 
 - **数据只用本机已有**：`~/.codebuddy/runs/<date>/*.log.done`（批次数/耗时/异常）、`~/.codebuddy/projects/**/*.jsonl` 的 `message.usage`（token in/out，按 session + model 聚合）。取不到记 `n/a`，**禁止估算或编造数字**。报告还含近 7 日趋势（批次/耗时/token in+out）与「异常与反思」（rc≠0 / SUSPECT / LADDER_EXHAUSTED / 超 15 分钟批次，每条一行原因推断，明细只给路径不回贴）。
 - **分类判据（写死，复盘不得扯皮）**：

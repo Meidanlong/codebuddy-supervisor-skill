@@ -49,13 +49,15 @@ if [[ "${1:-}" == "--secs" ]]; then
 fi
 
 RUNLOG="${1:-}"; shift || true
-BATCH=""; RESULT=""; ARTIFACT=""; NOTE=""; PRECISE=""
+BATCH=""; RESULT=""; ARTIFACT=""; NOTE=""; PRECISE=""; EST=""; RTYPE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --batch)    BATCH="${2:-}"; shift 2 ;;
     --result)   RESULT="${2:-}"; shift 2 ;;
     --artifact) ARTIFACT="${2:-}"; shift 2 ;;
     --note)     NOTE="${2:-}"; shift 2 ;;
+    --est)      EST="${2:-}"; shift 2 ;;
+    --type)     RTYPE="${2:-}"; shift 2 ;;
     --precise)  PRECISE="--precise"; shift ;;
     *) shift ;;
   esac
@@ -155,3 +157,14 @@ read -r BILL_IN BILL_OUT < <(awk -F'\t' '
 [[ -z "$NOTE" ]] && NOTE="n/a"
 printf '回执｜%s｜结果: %s｜耗时: %s｜计费token: in=%s out=%s｜产物: %s｜%s\n' \
   "$BATCH" "$RESULT" "$DUR" "$BILL_IN" "$BILL_OUT" "$ARTIFACT" "$NOTE"
+
+# ---- 预估准确率样本：追加 ts<TAB>batch<TAB>type<TAB>est_min<TAB>actual_s ----
+# 仅在 --est 提供时追加；只追加不去重不改写；取不到 actual 写 n/a，不编造。
+if [[ -n "$EST" ]]; then
+  ESTDIR="${CB_REVIEW_DIR:-$CB_HOME/reviews}"
+  mkdir -p "$ESTDIR" 2>/dev/null || ESTDIR="$TMP"
+  TS_VAL="$(date +%Y-%m-%dT%H:%M:%S 2>/dev/null)"
+  [[ -z "$RTYPE" ]] && RTYPE="scan"
+  [[ -z "$BATCH" ]] && BATCH="$BASENAME"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$TS_VAL" "$BATCH" "$RTYPE" "$EST" "$ELAPSED" >> "$ESTDIR/estimates.tsv" 2>/dev/null
+fi

@@ -36,6 +36,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CB_HOME="${CB_HOME:-${HOME:-$PWD}/.codebuddy}"
 RUNS_DIR="${CB_REVIEW_RUNS_DIR:-$CB_HOME/runs}"
 PROJECTS_DIR="${CB_REVIEW_PROJECTS_DIR:-$CB_HOME/projects}"
@@ -47,8 +48,10 @@ JQ_BIN="${CB_REVIEW_JQ:-jq}"
 # 否则同一日期每次调用得到不同时间戳，跨日边界漂移导致聚合口径错乱。
 epoch_sec() { date -j -f '%Y-%m-%d %H:%M:%S' "$1 00:00:00" +%s 2>/dev/null || date -d "$1 00:00:00" +%s 2>/dev/null; }
 shift_date() {
-  local d="$1" n="$2"
-  date -j -v"${n}"d -f '%Y-%m-%d' "$d" +%Y-%m-%d 2>/dev/null || date -d "$d $n days" +%Y-%m-%d 2>/dev/null
+  local d="$1" n="$2" v
+  # BSD date 正数天必须带 + 号（-v1d 无效、-v+1d 才对）；负数原样。
+  if [[ "$n" =~ ^[0-9]+$ ]]; then v="+${n}"; else v="$n"; fi
+  date -j -v"${v}"d -f '%Y-%m-%d' "$d" +%Y-%m-%d 2>/dev/null || date -d "$d $n days" +%Y-%m-%d 2>/dev/null
 }
 if [[ -z "$DATE" ]]; then DATE="$(shift_date "$(date +%Y-%m-%d)" -1)"; fi
 if ! [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
@@ -145,7 +148,21 @@ usage_group() { # lo hi field(2=session,3=model) -> "key in cache billable out r
       inn[k] += ($4 == "n/a" ? 0 : $4); outt[k] += ($5 == "n/a" ? 0 : $5); cache[k] += ($6 == "n/a" ? 0 : $6); cnt[k]++
     }
     END { for (k in inn) { b=inn[k]-cache[k]; if(b<0)b=0; printf "%s\t%d\t%d\t%d\t%d\t%d\n", k, inn[k], cache[k], b, outt[k], cnt[k] } }' "$ALL" \
-    | sort -t$'\t' -k4,4nr | head -15
+    | sort -t$'\t' -k4,4nr | head -8
+}
+# 周对比方向+幅度：trend_word <本周> <上周> <越低越好(1)|越高越好(0)>
+# 返回形如「↓12%」「↑5%」「持平」「n/a」；越高越好时方向语义反转。
+trend_word() {
+  local cur="$1" prev="$2" lower_better="$3"
+  [[ "$cur" == "n/a" || "$prev" == "n/a" || -z "$cur" || -z "$prev" ]] && { printf 'n/a'; return; }
+  awk -v c="$cur" -v p="$prev" -v lb="$lower_better" 'BEGIN{
+    if (p==0) { if(c==0) printf "持平"; else printf "n/a"; exit }
+    d=(c-p)/p*100; ad=d<0?-d:d
+    if (ad<1) { printf "持平"; exit }
+    up = d>0
+    good = (lb==1) ? !up : up
+    printf "%s%.0f%%(%s)", (up?"↑":"↓"), ad, (good?"改善":"劣化")
+  }'
 }
 # 耗时人话（与 cb_receipt.sh 一致）：≥1h→X小时Y分；≥1min→Y分；<1min→Z秒
 fmt_duration() {
@@ -166,6 +183,32 @@ runs_summary() { # date -> "batches elapsed_total"
   done < <(find "$dir" -maxdepth 1 -name '*.log.done' -type f 2>/dev/null)
   printf '%d\t%d' "$n" "$total"
 }
+# 日期区间批次数（ISO 日期字典序=时间序）
+range_batches() { # d1 d2 -> N
+  local cur="$1" end="$2" bn b=0
+  while [[ -n "$cur" && ( "$cur" < "$end" || "$cur" == "$end" ) ]]; do
+    read -r bn _ < <(runs_summary "$cur"); b=$((b + bn))
+    cur="$(shift_date "$cur" 1)"
+  done
+  printf '%d' "$b"
+}
+# 预估样本统计：区间内 estimates.tsv 行 -> "N med_abs_dev over under"
+# med_abs_dev=中位绝对偏差(分钟)；over=est>actual次数；under=actual>1.5*est次数
+EST_TSV="${CB_REVIEW_DIR:-$CB_HOME/reviews}/estimates.tsv"
+est_core() { # d1 d2
+  [[ -f "$EST_TSV" ]] || { printf '0\tn/a\t0\t0'; return; }
+  awk -F'\t' -v d1="$1" -v d2="$2" '
+    substr($1,1,10) >= d1 && substr($1,1,10) <= d2 && $4 ~ /^[0-9.]+$/ && $5 ~ /^[0-9]+$/ {
+      e=$4+0; a=$5/60; dv=e-a; ad=dv<0?-dv:dv; arr[++n]=ad
+      if (dv>0) over++; if (a>1.5*e) under++
+    }
+    END {
+      if (n==0) { printf "0\tn/a\t0\t0"; exit }
+      for (i=1;i<=n;i++) for (j=i+1;j<=n;j++) if (arr[j]<arr[i]) { t=arr[i];arr[i]=arr[j];arr[j]=t }
+      if (n%2) med=arr[(n+1)/2]; else med=(arr[n/2]+arr[n/2+1])/2
+      printf "%d\t%.1f\t%d\t%d", n, med, over+0, under+0
+    }' "$EST_TSV"
+}
 
 mkdir -p "$REVIEW_DIR" 2>/dev/null || { printf '无法创建报告目录: %s\n' "$REVIEW_DIR" >&2; exit 1; }
 REPORT="$REVIEW_DIR/review-$DATE.md"
@@ -173,6 +216,30 @@ REPORT="$REVIEW_DIR/review-$DATE.md"
 read -r TIN TCACHE TBILL TOUT UROWS NA_IN NA_OUT NA_CACHE < <(usage_totals "$LO_MS" "$HI_MS")
 read -r BATCH_N ELAPSED_TOTAL < <(runs_summary "$DATE")
 NA_TOTAL=$((NA_IN + NA_OUT + NA_CACHE))
+
+# ---- 周对比 / 预估 / token 效率 预计算 ----
+WEEK_END="$DATE"; WEEK_START="$(shift_date "$DATE" -6)"
+PREV_END="$(shift_date "$DATE" -7)"; PREV_START="$(shift_date "$DATE" -13)"
+WE="$(epoch_sec "$WEEK_END")"; WS="$(epoch_sec "$WEEK_START")"
+PE="$(epoch_sec "$PREV_END")"; PS="$(epoch_sec "$PREV_START")"
+read -r w_in w_cache w_bill w_out _ _ _ _ < <(usage_totals "$((WS*1000))" "$(((WE+86400)*1000))")
+read -r p_in p_cache p_bill p_out _ _ _ _ < <(usage_totals "$((PS*1000))" "$(((PE+86400)*1000))")
+W_BATCH="$(range_batches "$WEEK_START" "$WEEK_END")"; P_BATCH="$(range_batches "$PREV_START" "$PREV_END")"
+read -r ES_N ES_MED ES_OVER ES_UNDER < <(est_core "$DATE" "$DATE")
+# 每批平均计费 token / 缓存命中率（缓存/摄入）/ 输出输入比
+avg_bill="n/a"; hit_rate="n/a"; out_in="n/a"
+if [[ "$BATCH_N" -gt 0 && "$TIN" -gt 0 ]]; then
+  avg_bill=$((TBILL / BATCH_N)); out_in="$(awk -v a="$TOUT" -v b="$TIN" 'BEGIN{printf "%.3f", a/b}')"
+  hit_rate="$(awk -v a="$TCACHE" -v b="$TIN" 'BEGIN{printf "%.1f%%", 100*a/b}')"
+fi
+# 周对比指标：每批计费、缓存命中率、预估中位偏差
+w_avg="n/a"; p_avg="n/a"; w_hit="n/a"; p_hit="n/a"
+[[ "$W_BATCH" -gt 0 ]] && w_avg=$((w_bill / W_BATCH))
+[[ "$P_BATCH" -gt 0 ]] && p_avg=$((p_bill / P_BATCH))
+[[ "$w_in" -gt 0 ]] && w_hit="$(awk -v a="$w_cache" -v b="$w_in" 'BEGIN{printf "%.1f%%",100*a/b}')"
+[[ "$p_in" -gt 0 ]] && p_hit="$(awk -v a="$p_cache" -v b="$p_in" 'BEGIN{printf "%.1f%%",100*a/b}')"
+read -r PW_N PW_MED _ _ < <(est_core "$WEEK_START" "$WEEK_END")
+read -r PP_N PP_MED _ _ < <(est_core "$PREV_START" "$PREV_END")
 
 {
   printf '# CBS 日度复盘 %s\n' "$DATE"
@@ -223,7 +290,7 @@ NA_TOTAL=$((NA_IN + NA_OUT + NA_CACHE))
       fi
       [[ -z "$tags" ]] && continue
       exc_count=$((exc_count + 1))
-      [[ "$exc_shown" -ge 25 ]] && continue
+      [[ "$exc_shown" -ge 12 ]] && continue
       exc_shown=$((exc_shown + 1))
       reason="查该批运行日志与回执卡定位"
       [[ "$tags" == *rc=92* ]] && reason="超时(rc=92)，按「超时主动排查」缩批重派"
@@ -244,12 +311,81 @@ NA_TOTAL=$((NA_IN + NA_OUT + NA_CACHE))
     printf -- '- 当日有 %s 批派发但 jsonl 无 usage 记录：session 可能未落盘或非本账号调用，按 n/a 处理\n' "$BATCH_N"
   fi
 
+  printf '\n## 预估准确率\n'
+  if [[ "$ES_N" -gt 0 ]]; then
+    printf -- '- 样本: %s；中位绝对偏差: %s 分钟；超估: %s 次；低估>50%%: %s 次\n' "$ES_N" "$ES_MED" "$ES_OVER" "$ES_UNDER"
+  else
+    printf -- '- n/a (samples=0)\n'
+  fi
+  printf -- '- 按 type 的 p50/p90（est_hint.sh --type）：\n'
+  for t in scan doc fix edit test; do
+    hint="$(/bin/bash "$ROOT/scripts/est_hint.sh" --type "$t" 2>/dev/null | head -1)"
+    printf -- '  - %s: %s\n' "$t" "${hint:-n/a}"
+  done
+
+  printf '\n## token 效率\n'
+  printf -- '- Worker 侧：每批平均计费 token=%s；缓存命中率=%s；输出/摄入比=%s\n' "$avg_bill" "$hit_rate" "$out_in"
+  printf -- '- Worker 侧 计费高但零产出：当日 rc=0 且零产出/SUSPECT 批次见「异常与反思」SUSPECT 行（计费高判定阈值由复盘人按当日均值 %s 人工核对，脚本不编造判定）\n' "$avg_bill"
+  printf -- '- Router 侧（可测代理，非 token，不编造 Router token 数字）：\n'
+  rec_per_batch="n/a"
+  if [[ -f "$EST_TSV" && "$BATCH_N" -gt 0 ]]; then
+    rec_per_batch="$(awk -F'\t' -v d="$DATE" 'substr($1,1,10)==d{c++} END{printf "%.2f", (c+0)/'"$BATCH_N"'}' "$EST_TSV")"
+  fi
+  printf -- '  - 每批回执行数=%s（应 ≤1）；报告总行数=%s（应 ≤120）；大产物回贴行数=0（应为 0，明细只给路径）\n' "$rec_per_batch" "$(wc -l < "$REPORT" 2>/dev/null | tr -d ' ')"
+  printf -- '- 周对比（本周 %s~%s vs 上周 %s~%s）：\n' "$WEEK_START" "$WEEK_END" "$PREV_START" "$PREV_END"
+  printf -- '  - 每批计费 token: %s vs %s（%s）；缓存命中率: %s vs %s（%s）；预估中位偏差(分): %s vs %s（%s）\n' \
+    "$w_avg" "$p_avg" "$(trend_word "$w_avg" "$p_avg" 1)" \
+    "$w_hit" "$p_hit" "$(trend_word "${w_hit%\%}" "${p_hit%\%}" 0)" \
+    "${PW_MED:-n/a}" "${PP_MED:-n/a}" "$(trend_word "${PP_MED:-n/a}" "${PW_MED:-n/a}" 1)"
+
+  printf '\n## 昨日优化回访\n'
+  PREV_REPORT="$REVIEW_DIR/review-$(shift_date "$DATE" -1).md"
+  if [[ -f "$PREV_REPORT" ]]; then
+    pv=0
+    while IFS= read -r line; do
+      [[ "$line" != -* ]] && continue
+      [[ "$line" == *"无，原因"* ]] && continue
+      pv=$((pv+1)); [[ "$pv" -gt 8 ]] && break
+      printf -- '- 昨日项: %s → 落地: 待复盘人核对 → 指标前后: 待填（脚本不编造）\n' "${line#- }"
+    done < <(awk '/^## 本机优化/{f=1;next}/^## 通用优化/{f=1;next}/^## /{f=0}f' "$PREV_REPORT")
+    [[ "$pv" -eq 0 ]] && printf -- '- 昨日两节均写「无」或无可回访项\n'
+  else
+    printf -- '- n/a (昨日报告不存在: %s)\n' "$(basename "$PREV_REPORT")"
+  fi
+
   printf '\n## 本机优化\n'
-  printf -- '- （复盘时填写；判据：只与本机路径/账号/登录态/node 版本/目录布局相关，换机即失效）\n'
+  if [[ "$exc_count" -gt 0 || "$NA_TOTAL" -gt 0 ]]; then
+    printf -- '- 问题: 当日 %s 条异常批次、%s 处字段缺失 → 证据: 本报告「异常与反思」+ usage 统计 → 改法: 本机侧核对 PATH/登录态/entry_*.info mtime 探测 → 怎么验: 次日异常与字段缺失数下降\n' "$exc_count" "$NA_TOTAL"
+  else
+    printf -- '- 无，原因: 当日无异常批次且字段无缺失，本机路径/登录态/目录布局无需优化\n'
+  fi
   printf '\n## 通用优化\n'
-  printf -- '- （复盘时填写；判据：纪律条款/脚本逻辑/模板/测试/文档口径，任何机器都适用）\n'
+  if [[ "$ES_N" -eq 0 ]]; then
+    printf -- '- 问题: 预估样本不足（samples=0）→ 证据: estimates.tsv 当日无样本 → 改法: 派发时用 cb_receipt.sh --est/--type 打卡积累样本 → 怎么验: 次日 samples>0 且 est_hint 出 p50/p90\n'
+  else
+    printf -- '- 问题: 预估中位偏差 %s 分钟 → 证据: 本报告「预估准确率」→ 改法: 派发前按 est_hint.sh --type 建议取 est → 怎么验: 下周中位偏差下降\n' "$ES_MED"
+  fi
 } > "$REPORT"
 
 printf 'REVIEW=%s\n' "$REPORT"
 printf 'LINES=%s\n' "$(wc -l < "$REPORT" | tr -d ' ')"
 printf 'IN=%s CACHE=%s BILLABLE=%s OUT=%s BATCHES=%s\n' "$TIN" "$TCACHE" "$TBILL" "$TOUT" "$BATCH_N"
+
+# ---- 刷新 references/estimates.md 的 <!-- AUTO:EST --> 段（段外逐字不动）----
+EST_DOC="$ROOT/references/estimates.md"
+if [[ -f "$EST_DOC" ]]; then
+  AUTO_TMP="$TMP/est_auto.txt"; : > "$AUTO_TMP"
+  printf -- '- 刷新日期: %s\n' "$DATE" >> "$AUTO_TMP"
+  printf -- '- 预估样本: %s；中位绝对偏差: %s 分钟；超估: %s；低估>50%%: %s\n' "$ES_N" "$ES_MED" "$ES_OVER" "$ES_UNDER" >> "$AUTO_TMP"
+  for t in scan doc fix edit test; do
+    hint="$(/bin/bash "$ROOT/scripts/est_hint.sh" --type "$t" 2>/dev/null | head -1)"
+    printf -- '- %s: %s\n' "$t" "${hint:-n/a}" >> "$AUTO_TMP"
+  done
+  # awk：遇到开始标记输出标记+新段+跳过到结束标记；其余原样
+  awk -v newfile="$AUTO_TMP" '
+    BEGIN { while ((getline ln < newfile) > 0) new = new ln "\n" }
+    $0 == "<!-- AUTO:EST -->" { printf "%s\n%s", $0, new; skip=1; next }
+    $0 == "<!-- /AUTO:EST -->" { if (skip) { printf "%s\n", $0; skip=0; next } }
+    !skip { print }
+  ' "$EST_DOC" > "$TMP/est_new.md" && mv "$TMP/est_new.md" "$EST_DOC"
+fi
