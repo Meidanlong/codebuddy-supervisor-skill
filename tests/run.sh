@@ -29,6 +29,7 @@ file_group() {
     scripts/daily_review.sh) printf 'review' ;;
     scripts/est_hint.sh|references/estimates.md) printf 'estimate' ;;
     scripts/pick_model.sh|references/models.md) printf 'picker' ;;
+    scripts/*nightly*|references/nightly-review.md) printf 'nightly' ;;
     scripts/cb_run.sh|tests/run.sh) printf 'runner' ;;
     *) printf 'UNKNOWN' ;;
   esac
@@ -48,7 +49,7 @@ if [[ "$MODE" == "--changed" ]]; then
       gs="$gs $g"
     done <<< "$CHANGED"
     # 跨组取并集，按固定顺序输出
-    for g in doc receipt review estimate picker runner; do
+    for g in doc receipt review estimate picker nightly runner; do
       if [[ " $gs " == *" $g "* ]]; then SEL_GROUPS="${SEL_GROUPS:+$SEL_GROUPS,}$g"; fi
     done
     [[ -z "$SEL_GROUPS" ]] && { SEL_GROUPS="full"; RUN_FULL=1; }
@@ -573,6 +574,25 @@ assert_grep 'Router 侧' "$SKILL_MD" "用例23 SKILL.md 含 Router 侧代理条�
 assert_grep '昨日优化回访' "$SKILL_MD" "用例23 SKILL.md 含昨日优化回访条款"
 assert_grep '目标函数' "$SKILL_MD" "用例23 SKILL.md 含目标函数判据"
 fi # /estimate
+
+# ===== 用例24：nightly 组（cbs_nightly.sh）=====
+if _run nightly; then
+CN="$ROOT/scripts/cbs_nightly.sh"
+assert_file "$CN" "用例24 cbs_nightly.sh 存在"
+# 24a 语法
+if /bin/bash -n "$CN" 2>/dev/null; then ok "用例24 bash -n 通过"; else bad "用例24 bash -n" "语法错误"; fi
+# 24b dry-run：含 plan、不创建锁
+NH="$TMP/nightly"; mkdir -p "$NH/.codebuddy/reviews"
+env -i HOME="$NH" PATH="$BASIC_PATH" /bin/bash "$CN" --date 2026-12-19 --dry-run > "$TMP/nightly_dry.out" 2>"$TMP/nightly_dry.err"; rc=$?
+assert_eq "$rc" "0" "用例24 dry-run 退出码 0"
+assert_grep 'PLAN' "$TMP/nightly_dry.out" "用例24 dry-run 输出含 plan"
+if [[ -e "$NH/.codebuddy/reviews/.nightly-2026-12-19.lock" ]]; then bad "用例24 dry-run 不创建锁" "锁被创建"; else ok "用例24 dry-run 不创建锁"; fi
+# 24c 预置 ok 锁 → SKIP 且 rc=0
+printf 'ok' > "$NH/.codebuddy/reviews/.nightly-2026-12-19.lock"
+env -i HOME="$NH" PATH="$BASIC_PATH" /bin/bash "$CN" --date 2026-12-19 > "$TMP/nightly_skip.out" 2>"$TMP/nightly_skip.err"; rc=$?
+assert_eq "$rc" "0" "用例24 预置锁退出码 0"
+assert_grep 'SKIP' "$TMP/nightly_skip.out" "用例24 预置 ok 锁输出 SKIP"
+fi # /nightly
 
 echo "GROUPS=$SEL_GROUPS PASS=$PASS FAIL=$FAIL"
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
