@@ -39,6 +39,7 @@
 #                        stdout 首行 BG=<名> LOG=<日志路径>；跳过判决/超时/.done/黑名单扫描；
 #                        进度用 `codebuddy ps` 查询。派发本身失败时透传 CB 退出码。
 #   --worktree <名>       透传 -w：git worktree 隔离；可与 --name 组合。
+#   前置自检: 缺 codebuddy/node 或启动即 FileNotFoundError → FAST_FAIL=<原因> + exit 127（不重试，写 .done）
 #
 # 日志（默认）:
 #   ~/.codebuddy/runs/<YYYY-MM-DD>/<HHMMSS>-<session|nosession>.log
@@ -188,6 +189,23 @@ write_done() {
   fi
   chmod 600 "$t" 2>/dev/null || true
   mv -f "$t" "${LOG_FILE}.done" 2>/dev/null || true
+}
+
+# ---- 二进制前置自检 / 快速失败：缺二进制或启动即 FileNotFoundError 不进重试链 ----
+# FAST_FAIL 写进 <日志>.done 供日度复盘统计；127 独立占位，不与 CB 业务退出码混淆。
+FAST_FAIL=""
+fast_exit() {
+  FAST_FAIL="$1"
+  case "$FAST_FAIL" in
+    missing_codebuddy) printf 'FAST_FAIL=missing_codebuddy PATH=%s\n' "$PATH" ;;
+    *)                 printf 'FAST_FAIL=%s\n' "$FAST_FAIL" ;;
+  esac
+  local t="${LOG_FILE}.done.tmp.$$"
+  if printf 'rc=127 elapsed=0s lines=0\nFAST_FAIL=%s\n' "$FAST_FAIL" > "$t" 2>/dev/null; then
+    chmod 600 "$t" 2>/dev/null || true
+    mv -f "$t" "${LOG_FILE}.done" 2>/dev/null || true
+  fi
+  exit 127
 }
 
 # ---- 杀 CB 进程组（超时用）；PGROUP_MODE=new 时负 PID 即组号 ----
@@ -389,6 +407,14 @@ if ! : > "$LOG_FILE" 2>/dev/null; then
 fi
 chmod 600 "$LOG_FILE" 2>/dev/null || true
 
+# ---- 派发前二进制自检（LOG_FILE 已就绪，便于写 .done）：缺任一直接快速失败，不进重试链 ----
+if [[ -z "$(command -v codebuddy 2>/dev/null || true)" ]]; then
+  fast_exit "missing_codebuddy"
+fi
+if [[ -z "$(command -v node 2>/dev/null || true)" ]]; then
+  fast_exit "missing_node"
+fi
+
 # CB_FORK=1 + --session-id → 分叉：--resume 续该 session、--fork-session 落到新 session id，
 # 原 session 历史不被污染（CLI --help 已确认两 flag 存在）；两者缺一则不加（旧行为）
 FORK_ARGS=()
@@ -512,6 +538,10 @@ while [[ "$RANK" -le "$LADDER_LEN" || "$LADDER_LEN" -eq 0 ]]; do
   fi
   LADDER_TRIED=$RANK
   launch_once
+  # 启动即失败：5s 内退出且 stderr 含 FileNotFoundError（解释器/二进制不可用）→ 不进重试链
+  if [[ "$elapsed" -lt 5 ]] && grep -q 'FileNotFoundError' "$LOG_FILE.err" 2>/dev/null; then
+    fast_exit "spawn_failed"
+  fi
   [[ -n "$BG_NAME" ]] && break
 
   if rate_limited; then

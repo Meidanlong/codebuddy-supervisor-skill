@@ -370,6 +370,25 @@ h="$TMP/c19b"; out="$TMP/c19b.out"; err="$TMP/c19b.err"
 cb "$h" STUB_LONG_OUTPUT=1 -- --exec "长产出任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例19b 长产出退出码 0"
 assert_nogrep 'SUSPECT=no-output' "$out" "用例19b 长产出不命中 SUSPECT"
+
+# 用例25：二进制前置自检——临时 PATH 去掉 codebuddy → rc=127 + FAST_FAIL + .done，且不启动 CLI
+h="$TMP/c25"; out="$TMP/c25.out"; err="$TMP/c25.err"; ff="$h/ff.log"; pf="$h/p.txt"
+mkdir -p "$h"; printf '前置自检任务\n' > "$pf"
+env -i HOME="$h" PATH="/usr/bin:/bin" CB_CWD="$h/work" CB_MODEL="stub-model" CB_NO_PORT=1 \
+  CB_ENV_FILE="$h/no.env" /bin/bash "$CB_RUN" --exec --prompt-file "$pf" --log-file "$ff" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "127" "用例25 缺 codebuddy 退出码 127"
+assert_grep 'FAST_FAIL=missing_codebuddy' "$out" "用例25 打屏 FAST_FAIL=missing_codebuddy"
+assert_grep 'PATH=/usr/bin:/bin' "$out" "用例25 打屏当前 PATH"
+assert_file "$ff.done" "用例25 .done 存在"
+assert_grep 'FAST_FAIL=missing_codebuddy' "$ff.done" "用例25 .done 记录 FAST_FAIL"
+assert_nogrep 'STUB_DONE' "$out" "用例25 未启动 CLI"
+
+# 用例26：正常 PATH 走 stub 不受自检影响（rc=0 + STUB_DONE + 无 FAST_FAIL）
+h="$TMP/c26"; out="$TMP/c26.out"; err="$TMP/c26.err"
+cb "$h" -- --exec "自检通过后正常派发任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例26 正常 PATH 退出码 0"
+assert_grep 'STUB_DONE' "$out" "用例26 stub 正常执行"
+assert_nogrep 'FAST_FAIL=' "$out" "用例26 正常路径无 FAST_FAIL"
 fi # /runner（续）
 
 # doc 组（续）：文档口径一致性
