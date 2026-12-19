@@ -227,18 +227,22 @@ SSH 只读能拿到：同步是否开启（cloud master 记录、bird 进程）�
 
 **现象**：本机同时存在两套 CodeBuddy 发行版，凭证与模型清单互相隔离，混用会静默走错通道：
 
-- **独立官方 CLI**：npm 包 `@tencent-ai/codebuddy-code`，版本 `2.170.0`；二进制 `/Users/meidanlong/.nvm/versions/node/v22.22.0/bin/codebuddy`（同目录另有别名 `cbc`、`codebuddy-code`、`codebuddy-lowmem`）；shebang 为 `#!/usr/bin/env node`；模型清单含 `hy3`、`hy3-x`、`hy4-preview`、`space-bunny`、`deepseek-v4-pro`、`glm-5.3` 系列等；官方账号凭证有效，`hy3` 实测非交互调用返回正常。
-- **WorkBuddy 内置 lite**：`/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`（`2.161.0`）；凭证与独立 CLI 隔离，非交互 `-p` 模式读不到 app GUI 登录态，默认通道报 `Authentication required. Please use /login`；其模型清单**不含 `hy3`**；此前只能用本机 `models.json` 里的 `custom-local:MiniMax-M3` 兜底，`502 canceled (target: https://api.minimaxi.com)` 是该 MiniMax 网关服务端错误，与 `hy3` 无关。
+- **独立官方 CLI**：npm 包 `@tencent-ai/codebuddy-code`，版本 `2.170.0`；二进制 `/Users/meidanlong/.nvm/versions/node/v22.22.0/bin/codebuddy`（同目录另有别名 `cbc`、`codebuddy-code`、`codebuddy-lowmem`）；shebang 为 `#!/usr/bin/env node`；官方账号凭证有效。
+- **WorkBuddy 内置 lite**：`/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`（`2.161.0`）；凭证与独立 CLI 隔离，非交互 `-p` 模式读不到 app GUI 登录态，默认通道报 `Authentication required. Please use /login`，需先 `/login`。
 
 **坑**：Doubao Bash 工具默认 PATH 里 `sandbox_runtime` 的 node 抢先，裸敲 `codebuddy` 会 `command not found`；派发独立 CLI 前必须先 `export PATH=~/.nvm/versions/node/v22.22.0/bin:$PATH`。`~/.codebuddy/bin/buddycn` 软链指向已删除的 `/Applications/CodeBuddy CN.app`，已失效，不要再用。
 
 **正确派发模板**（与 SKILL.md 第 4 步命令风格一致）：
 
 ```bash
-export PATH=~/.nvm/versions/node/v22.22.0/bin:$PATH; codebuddy -p --output-format text --dangerously-skip-permissions --autocompact auto --model hy3 --session-id <session> "<任务>"
+export PATH=~/.nvm/versions/node/v22.22.0/bin:$PATH
+# 用 cb_run.sh（已内置 PATH 前置与性价比阶梯，不写死模型）
+scripts/cb_run.sh --exec "<任务>"
+# 手写原生命令时不传 --model（由 cb_run 建阶梯）；确需指定时用 --model <本次阶梯首档>
+# codebuddy -p --output-format text --dangerously-skip-permissions --autocompact auto --session-id <session> "<任务>"
 ```
 
-**验收口径**：独立 CLI 用 `which codebuddy` 应解析到上述 nvm bin 路径；`hy3` 未认证时先排查 PATH 与登录态，不要默认退到 WorkBuddy lite 或 MiniMax 兜底。
+**验收口径**：独立 CLI 用 `which codebuddy` 应解析到上述 nvm bin 路径；模型未认证时先排查 PATH 与登录态，不要默认退到 WorkBuddy lite 或其他通道兜底。
 
 ## drama-ui 图片不显示：先分「URL 失效」还是「关联键断裂」（2026-10-23，cloud-uniapp）
 
@@ -355,8 +359,9 @@ export PATH=~/.nvm/versions/node/v22.22.0/bin:$PATH; codebuddy -p --output-forma
 ```bash
 export PATH="$HOME/.nvm/versions/node/v22.22.0/bin:$PATH"
 set -a; source "$HOME/.workbuddy/skills/codebuddy-supervisor/.env.local"; set +a
+# 不写死模型：不传 --model 则由 cb_run.sh 建阶梯；确需指定用 --model <本次阶梯首档>
 codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions \
-  --autocompact auto --model hy3 --session-id <session> "<任务>"
+  --autocompact auto --session-id <session> "<任务>"
 ```
 
 - **端口**：默认 51803 被 WorkBuddy 的 Electron 长期占用，且它会随机抢端口，不指定就 `EADDRINUSE`。`scripts/cb_run.sh` 从 49211 起自动向上探测（实测 49211、49212 都被占时正确落到 49213）。

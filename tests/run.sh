@@ -313,6 +313,9 @@ for f in "$SKILL_MD" "$README_MD" "$MODELS_MD" "$LESSONS_MD"; do
   fi
   assert_nogrep '一律 `CB_MODEL=glm-5.3-flash`' "$f" "用例20 $(basename "$f") 无一律 glm 残留"
   assert_nogrep '切 glm-5.3-flash 兜底' "$f" "用例20 $(basename "$f") 无切 glm 固定兜底残留"
+  assert_nogrep '[-][-]model hy3' "$f" "用例20 $(basename "$f") 无写死 --model hy3 命令示例"
+  assert_nogrep 'CB_MODEL=glm' "$f" "用例20 $(basename "$f") 无写死 CB_MODEL=glm"
+  assert_nogrep 'CB_MODEL=hy' "$f" "用例20 $(basename "$f") 无写死 CB_MODEL=hy"
   assert_nogrep '结果按天缓存' "$f" "用例20 $(basename "$f") 无按天缓存命中实现"
   assert_nogrep '每天只解析一次' "$f" "用例20 $(basename "$f") 无按天缓存命中实现(2)"
   for stale in '临时补丁' '按天缓存' '上游曾' '旧结论' '每日只解析' '上游旧结论'; do
