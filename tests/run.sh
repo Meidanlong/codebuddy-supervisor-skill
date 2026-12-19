@@ -220,11 +220,15 @@ assert_grep '派发拓扑' "$README_MD" "用例11 README.md 含派发拓扑摘�
 assert_grep '≤60s' "$README_MD" "用例11 README.md 含探针卡口径"
 assert_grep '派发拓扑与验收口径同步进 CBS' "$LESSONS_MD" "用例11 lessons-learned 含同步沉淀条目"
 
-# ===== 用例12~18：模型口径回退（动态选型 / 隔日缓存 / 限流退避与兜底 / 文档一致性）=====
+# ===== 用例12~22：性价比阶梯（动态选型 / --list / 逐级降级 / SUSPECT / 文档一致性）=====
+# 阶梯测试夹具：两档模型（x0.00 默认 + x0.08），供 --list 与逐级降级用例共用
+LADDER_STORE="$TMP/ladder_store"; mkdir -p "$LADDER_STORE"
+printf '%s\n' '{"data":{"models":[{"id":"cheap-free","credits":"x0.00 credits","isDefault":true,"maxInputTokens":200,"supportsToolCall":true},{"id":"mid-tier","credits":"x0.08 credits","maxInputTokens":100,"supportsToolCall":true}]}}' > "$LADDER_STORE/entry_test.info"
+
 h="$TMP/c12"; out="$TMP/c12.out"; err="$TMP/c12.err"
 cb "$h" -- --exec "首行模型打屏任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例12 首行模型退出码"
-assert_eq "$(head -1 "$out")" "model=stub-model rate=?" "用例12 首行 model=/rate=（无倍率写 ?）"
+assert_eq "$(head -1 "$out")" "model=stub-model rate=? rank=1 ladder=1" "用例12 首行 model=/rate=/rank/ladder（无倍率写 ?）"
 
 # 用例13：未显式指定 CB_MODEL 时动态解析最低倍率档，并把 rate 打在首行
 h="$TMP/c13"; out="$TMP/c13.out"; err="$TMP/c13.err"; store="$h/store"; cmodel="$h/cache"
@@ -232,7 +236,14 @@ mkdir -p "$store"
 printf '%s\n' '{"data":{"models":[{"id":"cheap-free","credits":"x0.00 credits","isDefault":true,"maxInputTokens":200,"supportsToolCall":true},{"id":"costly","credits":"x1.00 credits"}]}}' > "$store/entry_test.info"
 cb "$h" CB_MODEL= CB_LOCAL_STORAGE_DIR="$store" CB_MODEL_CACHE_DIR="$cmodel" -- --exec "动态选型任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例13 动态选型退出码"
-assert_eq "$(head -1 "$out")" "model=cheap-free rate=x0.00" "用例13 首行动态模型与倍率"
+assert_eq "$(head -1 "$out")" "model=cheap-free rate=x0.00 rank=1 ladder=2" "用例13 首行动态模型/倍率/档位/链长"
+
+# 用例13b：--list 按倍率升序、同倍率按 isDefault 优先
+h="$TMP/c13b"; out="$TMP/c13b.out"
+env -i HOME="$h" PATH="$BASIC_PATH" CB_LOCAL_STORAGE_DIR="$LADDER_STORE" CB_MODEL_CACHE_DIR="$h/cache" /bin/bash "$ROOT/scripts/pick_model.sh" --list >"$out" 2>/dev/null
+assert_eq "$(head -1 "$out")" "cheap-free rate=x0.00" "用例13b --list 第一档为最低倍率"
+assert_eq "$(sed -n '2p' "$out")" "mid-tier rate=x0.08" "用例13b --list 第二档按倍率升序"
+assert_eq "$(wc -l < "$out" | tr -d ' ')" "2" "用例13b --list 行数=候选链长度"
 
 # 用例14：隔日缓存不命中（缓存存在昨日记录，仍必须重新解析出真实最低档）
 h="$TMP/c14"; store="$h/store"; cmodel="$h/cache"; mkdir -p "$store" "$cmodel"
@@ -241,47 +252,71 @@ printf '2026-12-17 cached-fake-model x9.99\n' > "$cmodel/model"
 resolved="$(env -i HOME="$h" PATH="$BASIC_PATH" CB_LOCAL_STORAGE_DIR="$store" CB_MODEL_CACHE_DIR="$cmodel" /bin/bash "$ROOT/scripts/pick_model.sh" --info 2>/dev/null)"
 assert_eq "$resolved" "cheap-free rate=x0.00" "用例14 隔日缓存不命中、每次重新解析"
 
-# 用例15：限流文案触发 RETRY=1 backoff 与同模型重试（测试用 CB_BACKOFF_SECS=0 免等待）
+# 用例15：限流文案触发 RETRY=1 backoff 与同档重试（测试用 CB_BACKOFF_SECS=0 免等待）
 h="$TMP/c15"; out="$TMP/c15.out"; err="$TMP/c15.err"
-cb "$h" STUB_RATE_LIMIT_TIMES=1 STUB_STATE_FILE="$h/state" CB_BACKOFF_SECS=0 STUB_ECHO_MODEL=1 -- --exec "限流重试任务" >"$out" 2>"$err"; rc=$?
+cb "$h" CB_MODEL= CB_LOCAL_STORAGE_DIR="$LADDER_STORE" CB_MODEL_CACHE_DIR="$h/cache" \
+  STUB_RATE_LIMIT_TIMES=1 STUB_STATE_FILE="$h/state" CB_BACKOFF_SECS=0 STUB_ECHO_MODEL=1 -- --exec "限流重试任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例15 一次限流后退避重试成功"
 assert_grep 'RETRY=1 backoff=0s' "$out" "用例15 打屏 RETRY=1 backoff"
-assert_grep 'STUB_MODEL=stub-model' "$out" "用例15 重试仍用同模型"
-assert_nogrep 'FALLBACK=' "$out" "用例15 未触发兜底"
+assert_grep 'STUB_MODEL=cheap-free' "$out" "用例15 重试仍用同档"
+assert_nogrep 'FALLBACK=' "$out" "用例15 未触发降级"
 
-# 用例16：二次限流触发 FALLBACK=glm-5.3-flash reason=ratelimit，且实际切到 glm
+# 用例16：二次限流降级到 rank2（不是写死 glm），reason=ratelimit
 h="$TMP/c16"; out="$TMP/c16.out"; err="$TMP/c16.err"
-cb "$h" STUB_RATE_LIMIT_TIMES=2 STUB_STATE_FILE="$h/state" CB_BACKOFF_SECS=0 STUB_ECHO_MODEL=1 -- --exec "二次限流兜底任务" >"$out" 2>"$err"; rc=$?
-assert_eq "$rc" "0" "用例16 二次限流兜底成功"
+cb "$h" CB_MODEL= CB_LOCAL_STORAGE_DIR="$LADDER_STORE" CB_MODEL_CACHE_DIR="$h/cache" \
+  STUB_RATE_LIMIT_TIMES=2 STUB_STATE_FILE="$h/state" CB_BACKOFF_SECS=0 STUB_ECHO_MODEL=1 -- --exec "二次限流降级任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例16 二次限流降级成功"
 assert_grep 'RETRY=1 backoff=0s' "$out" "用例16 先退避重试一次"
-assert_grep 'FALLBACK=glm-5.3-flash reason=ratelimit' "$out" "用例16 打屏限流兜底标记"
-assert_grep 'STUB_MODEL=glm-5.3-flash' "$out" "用例16 实际用 glm-5.3-flash 重试"
+assert_grep 'FALLBACK=mid-tier rate=x0.08 rank=2 reason=ratelimit' "$out" "用例16 打屏降级到 rank2"
+assert_grep 'STUB_MODEL=mid-tier' "$out" "用例16 实际用第二档重试"
 
-# 用例17：400 not allowed 直接触发 FALLBACK reason=unavailable（不做同模型重试）
+# 用例17：400 not allowed 直接降级 rank2 reason=unavailable（不退避）
 h="$TMP/c17"; out="$TMP/c17.out"; err="$TMP/c17.err"
-cb "$h" STUB_UNAVAILABLE_TIMES=1 STUB_STATE_FILE="$h/state" STUB_ECHO_MODEL=1 -- --exec "不可用兜底任务" >"$out" 2>"$err"; rc=$?
-assert_eq "$rc" "0" "用例17 不可用兜底成功"
-assert_grep 'FALLBACK=glm-5.3-flash reason=unavailable' "$out" "用例17 打屏不可用兜底标记"
-assert_nogrep 'RETRY=1' "$out" "用例17 不可用不走同模型退避"
-assert_grep 'STUB_MODEL=glm-5.3-flash' "$out" "用例17 实际切到 glm"
+cb "$h" CB_MODEL= CB_LOCAL_STORAGE_DIR="$LADDER_STORE" CB_MODEL_CACHE_DIR="$h/cache" \
+  STUB_UNAVAILABLE_TIMES=1 STUB_STATE_FILE="$h/state" STUB_ECHO_MODEL=1 -- --exec "不可用降级任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例17 不可用降级成功"
+assert_grep 'FALLBACK=mid-tier rate=x0.08 rank=2 reason=unavailable' "$out" "用例17 打屏不可用降级"
+assert_nogrep 'RETRY=1' "$out" "用例17 不可用不走退避"
+assert_grep 'STUB_MODEL=mid-tier' "$out" "用例17 实际用第二档"
 
-# 用例18：退避与兜底都失败才判失败（限流 3 次）
+# 用例18：全链耗尽 → 退出码 96 + LADDER_EXHAUSTED
 h="$TMP/c18"; out="$TMP/c18.out"; err="$TMP/c18.err"
-cb "$h" STUB_RATE_LIMIT_TIMES=3 STUB_STATE_FILE="$h/state" CB_BACKOFF_SECS=0 -- --exec "全失败任务" >"$out" 2>"$err"; rc=$?
-assert_eq "$rc" "1" "用例18 两次都失败才判失败"
-assert_grep 'FALLBACK=glm-5.3-flash reason=ratelimit' "$out" "用例18 已走到兜底"
+cb "$h" CB_MODEL= CB_LOCAL_STORAGE_DIR="$LADDER_STORE" CB_MODEL_CACHE_DIR="$h/cache" \
+  STUB_RATE_LIMIT_TIMES=4 STUB_STATE_FILE="$h/state" CB_BACKOFF_SECS=0 -- --exec "全链耗尽任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "96" "用例18 全链耗尽退出码 96"
+assert_grep 'LADDER_EXHAUSTED=2' "$out" "用例18 打屏 LADDER_EXHAUSTED"
+assert_grep 'FALLBACK=mid-tier rate=x0.08 rank=2 reason=ratelimit' "$out" "用例18 已走到第二档"
 
-# 用例19：文档口径一致性 grep 断言（三处口径一致、无旧固定口径残留）
+# 用例18b：用户显式 CB_MODEL 时该模型排在阶梯首位（glm 仅此情形才会用）
+h="$TMP/c18b"; out="$TMP/c18b.out"; err="$TMP/c18b.err"
+cb "$h" CB_LOCAL_STORAGE_DIR="$LADDER_STORE" CB_MODEL_CACHE_DIR="$h/cache" -- --exec "显式模型任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$(head -1 "$out")" "model=stub-model rate=? rank=1 ladder=3" "用例18b 显式 CB_MODEL 排首位、其余阶梯补齐"
+
+# 用例19：SUSPECT=no-output 命中与不命中（rc 不变）
+h="$TMP/c19"; out="$TMP/c19.out"; err="$TMP/c19.err"
+cb "$h" STUB_NO_OUTPUT=1 -- --exec "零产出任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例19 零产出退出码不变"
+assert_grep 'SUSPECT=no-output' "$out" "用例19 零产出命中 SUSPECT"
+h="$TMP/c19b"; out="$TMP/c19b.out"; err="$TMP/c19b.err"
+cb "$h" STUB_LONG_OUTPUT=1 -- --exec "长产出任务" >"$out" 2>"$err"; rc=$?
+assert_eq "$rc" "0" "用例19b 长产出退出码 0"
+assert_nogrep 'SUSPECT=no-output' "$out" "用例19b 长产出不命中 SUSPECT"
+
+# 用例20：文档口径一致性 grep 断言（三处阶梯口径一致、无写死 glm 兜底残留）
 MODELS_MD="$ROOT/references/models.md"
 for f in "$SKILL_MD" "$README_MD" "$MODELS_MD"; do
-  assert_grep '倍率最低' "$f" "用例19 $(basename "$f") 含最低倍率动态选型口径"
-  assert_grep 'FALLBACK=glm-5.3-flash' "$f" "用例19 $(basename "$f") 含兜底打屏口径"
-  assert_nogrep '一律 `CB_MODEL=glm-5.3-flash`' "$f" "用例19 $(basename "$f") 无一律 glm 残留"
-  assert_nogrep '结果按天缓存' "$f" "用例19 $(basename "$f") 无按天缓存命中实现"
-  assert_nogrep '每天只解析一次' "$f" "用例19 $(basename "$f") 无按天缓存命中实现(2)"
+  assert_grep '倍率最低' "$f" "用例20 $(basename "$f") 含最低倍率动态选型口径"
+  if grep -qE '阶梯|逐级' "$f"; then ok "用例20 $(basename "$f") 含阶梯/逐级口径"; else bad "用例20 $(basename "$f") 含阶梯/逐级口径" "未命中"; fi
+  assert_nogrep '一律 `CB_MODEL=glm-5.3-flash`' "$f" "用例20 $(basename "$f") 无一律 glm 残留"
+  assert_nogrep '切 glm-5.3-flash 兜底' "$f" "用例20 $(basename "$f") 无切 glm 固定兜底残留"
+  assert_nogrep '结果按天缓存' "$f" "用例20 $(basename "$f") 无按天缓存命中实现"
+  assert_nogrep '每天只解析一次' "$f" "用例20 $(basename "$f") 无按天缓存命中实现(2)"
 done
-assert_grep '账号级限流，并发越高越早打满' "$SKILL_MD" "用例19 并发依据是账号级限流"
-assert_grep 'model=' "$CB_RUN" "用例19 cb_run.sh 有 model=/rate= 打屏实现"
+assert_grep '账号级限流，并发越高越早打满' "$SKILL_MD" "用例20 并发依据是账号级限流"
+assert_grep '退出码 96' "$SKILL_MD" "用例20 SKILL.md 含退出码 96"
+assert_grep 'SUSPECT=1' "$SKILL_MD" "用例20 SKILL.md 含 SUSPECT=1 复核口径"
+assert_grep 'model=' "$CB_RUN" "用例20 cb_run.sh 有 model=/rate= 打屏实现"
+assert_nogrep 'glm-5.3-flash' "$CB_RUN" "用例20 cb_run.sh 无写死 glm 兜底"
 
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
 if [[ "$FAIL" -gt 0 ]]; then

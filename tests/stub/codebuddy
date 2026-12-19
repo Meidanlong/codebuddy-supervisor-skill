@@ -70,6 +70,13 @@ case "${STUB_REPORT:-none}" in
   none) ;;
 esac
 
+# SUSPECT=no-output 用例：无产出（rc=0）或长产出（>40 字符）
+if [[ "${STUB_NO_OUTPUT:-0}" == "1" ]]; then exit 0; fi
+if [[ "${STUB_LONG_OUTPUT:-0}" == "1" ]]; then
+  printf 'STUB_LONG_OUTPUT: this result has more than forty characters after whitespace stripping\n'
+  exit 0
+fi
+
 # 超时用例：派生一个长期存活的孙进程，持续写心跳文件，供测试判定是否被杀干净
 if [[ "${STUB_SPAWN_GRANDCHILD:-0}" == "1" ]]; then
   hb="${STUB_HEARTBEAT:?STUB_HEARTBEAT required}"

@@ -23,10 +23,11 @@
 #   --prompt-file <文件>  从文件读取任务描述（支持中文多行）；
 #                        与位置任务描述互斥（此时 cwd/model 用 CB_CWD/CB_MODEL 传）。
 #   --verdict             判决输出模式（显式开启；默认关闭=旧行为）：改用 --output-format json，
-#                        stdout 给判决摘要（第 1 行始终是 model=/rate=，所有模式通用）：
-#                          第 1 行 model=<id> rate=<x0.00|?>
+#                        stdout 给判决摘要（第 1 行始终是所有模式通用的模型行）：
+#                          第 1 行 model=<id> rate=<x0.00|?> rank=<k> ladder=<链长度>
 #                          第 2 行 RC=<code> ELAPSED=<秒> TURNS=<num_turns> FILES=<改动文件数>
-#                          第 3 行 MODEL=<id> rate=<x0.00|?> FALLBACK=<none|ratelimit|unavailable>
+#                                    MODEL=<最终档> LADDER=<尝试档数>[ SUSPECT=1]
+#                          第 3 行 FALLBACK=<none|ratelimit|unavailable> rank=<k>
 #                          其次 git status --short 改动清单（≤20 行）
 #                          再次验证结论行（从 result 提取，≤5 行）
 #                          失败（rc≠0 或 is_error=true）时追加失败摘要（尾 40 行）
@@ -51,14 +52,14 @@
 #
 # 默认值:
 #   cwd   = ~/workspace
-#   model = 每次任务开始动态解析本机账号模型目录（~/.codebuddy/local_storage/entry_*.info），
-#           取倍率最低一档（x0.00 免费优先），同倍率按 isDefault → 上下文大 → 支持工具调用排序；
-#           不读隔日缓存（.cache/model 只写当日记录、不参与选型）；取不到时不传 --model。
-#           同一任务多批次复用首行解析结果：后续批次传 CB_MODEL_ID/CB_RATE，不重复解析。
-#           显式指定：CB_MODEL 环境变量 / 位置参数第 3 个（用户点名优先）。
-#   限流/不可用：stderr 命中「使用量已超出频率限制」/^429 → RETRY=1 backoff=30s 同模型重试一次；
-#           仍限流或 400 not allowed → FALLBACK=glm-5.3-flash reason=ratelimit|unavailable 重试一次。
-#           退避秒数可用 CB_BACKOFF_SECS 覆盖（测试置 0，生产默认 30）。
+#   model = 性价比阶梯：每次任务开始解析 ~/.codebuddy/local_storage/entry_*.info，
+#           按倍率升序（同倍率 isDefault → 上下文大 → 支持工具调用）建候选链；始终用
+#           当前可用的最便宜档，限流/不可用则沿链逐级降级，不写死任何兜底模型名。
+#           不读隔日缓存（.cache/model 只写当日记录）；多批次复用传 CB_MODEL_ID/CB_RATE。
+#           显式指定：CB_MODEL 环境变量 / 位置参数第 3 个（用户点名优先，glm 仅此情形才会用）。
+#   限流：RETRY=1 backoff=30s 同模型重试一次 → 仍限流换下一档（FALLBACK=... reason=ratelimit）；
+#   不可用（400 not allowed / 模型不存在/被关闭）：不退避，直接换下一档 reason=unavailable；
+#   全链耗尽：LADDER_EXHAUSTED=<n> + 退出码 96。退避秒数用 CB_BACKOFF_SECS 覆盖（测试置 0）。
 #
 # 本机适配（脚本自动处理，通常不用管）:
 #   CB_ENV_FILE      凭证文件路径，默认 <skill根>/.env.local（已被 .gitignore 忽略）
@@ -80,9 +81,10 @@
 #
 # ===USAGE-END===
 #
-# 退出码（优先级：92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0）:
+# 退出码（优先级：92 > CB 非零码 > 96 > 黑名单 3 > 缺块 93 > 0）:
 #   0       正常完成
 #   2       参数错误（未知参数 / 互斥参数 / 缺文件 / 未指定模式等）
+#   96      性价比阶梯全链耗尽（每档都限流/不可用），打屏 LADDER_EXHAUSTED=<n>
 #   3       执行后扫描 ~/.codebuddy/logs 新增日志命中黑名单命令（即使 CB 跑成功也报警）
 #   92      --timeout 超时（已杀进程组）
 #   93      --extract 且 CB 退出码 0，但找不到任何闭合块（未闭合尾块忽略）；
@@ -329,23 +331,37 @@ fi
 mkdir -p "$CWD"
 cd "$CWD" || { echo "无法进入目录: $CWD" >&2; exit 2; }
 
-# ---- 模型：每次任务开始动态解析最低倍率档；不读隔日缓存；多批次可复用首行解析结果 ----
+# ---- 性价比阶梯：按倍率升序建候选链，始终用当前可用的最便宜档；不读隔日缓存 ----
 MODEL_SOURCE="explicit"
 RATE="?"
+# 候选链：用户显式 CB_MODEL（或同任务复用的 CB_MODEL_ID）排在首位，其余按 --list 升序补齐
+LADDER_ID=()
+LADDER_RATE=()
 if [[ -n "${CB_MODEL_ID:-}" ]]; then
-  # 同一任务内后续批次复用首行 model=/rate=，不重复解析
-  MODEL="$CB_MODEL_ID"; RATE="${CB_RATE:-?}"; MODEL_SOURCE="reuse"
-elif [[ -z "$MODEL" ]]; then
-  if picked_info="$(bash "$SKILL_ROOT/scripts/pick_model.sh" --info 2>/dev/null)" && [[ -n "$picked_info" ]]; then
-    MODEL="${picked_info%% *}"; RATE="${picked_info#*rate=}"; MODEL_SOURCE="auto"
-  else
-    MODEL=""; RATE="?"; MODEL_SOURCE="cli-default"
-  fi
+  LADDER_ID+=("$CB_MODEL_ID"); LADDER_RATE+=("${CB_RATE:-?}"); MODEL_SOURCE="reuse"
+elif [[ -n "$MODEL" ]]; then
+  LADDER_ID+=("$MODEL"); LADDER_RATE+=("${RATE:-?}")
+fi
+if picked_list="$(bash "$SKILL_ROOT/scripts/pick_model.sh" --list 2>/dev/null)"; then
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    id="${line%% *}"; rate="${line#*rate=}"
+    dup=0
+    for seen in ${LADDER_ID[@]+"${LADDER_ID[@]}"}; do [[ "$seen" == "$id" ]] && dup=1; done
+    [[ "$dup" == "0" ]] && { LADDER_ID+=("$id"); LADDER_RATE+=("$rate"); }
+    [[ "$MODEL_SOURCE" == "explicit" && ${#LADDER_ID[@]} -gt 0 ]] && MODEL_SOURCE="auto"
+  done <<< "$picked_list"
+fi
+LADDER_LEN=${#LADDER_ID[@]}
+if [[ "$LADDER_LEN" -gt 0 ]]; then
+  MODEL="${LADDER_ID[0]}"; RATE="${LADDER_RATE[0]}"
+else
+  MODEL=""; RATE="?"; MODEL_SOURCE="cli-default"
 fi
 MODEL_ARGS=()
 [[ -n "$MODEL" ]] && MODEL_ARGS=(--model "$MODEL")
-# 派发首行：本次模型（所有输出模式统一，后续 FALLBACK 会另起一行说明切换）
-printf 'model=%s rate=%s\n' "${MODEL:-<cli-default>}" "${RATE:-?}"
+# 派发首行：模型 / 倍率 / 当前档位 / 阶梯长度（所有输出模式统一）
+printf 'model=%s rate=%s rank=1 ladder=%s\n' "${MODEL:-<cli-default>}" "${RATE:-?}" "$LADDER_LEN"
 
 # ---- 工具白名单：默认注入 6 个（省轮次）；CB_TOOLS=default 不加参数（旧行为）；其他值透传 ----
 TOOLS_DESC="<default-6>"
@@ -481,26 +497,50 @@ model_unavailable() {
   fi
 }
 
-launch_once
+# ---- 性价比阶梯：限流退避同档一次→换下一档；不可用直接换下一档；全链耗尽退出码 96 ----
+FALLBACK_REASON="none"
+FALLBACK_RANK=0
+LADDER_EXHAUSTED=0
+LADDER_TRIED=0
+RANK=1
+while [[ "$RANK" -le "$LADDER_LEN" || "$LADDER_LEN" -eq 0 ]]; do
+  if [[ "$LADDER_LEN" -gt 0 ]]; then
+    IDX=$((RANK - 1))
+    MODEL="${LADDER_ID[$IDX]}"; RATE="${LADDER_RATE[$IDX]}"
+    MODEL_ARGS=(--model "$MODEL")
+    assemble_cb_cmd
+  fi
+  LADDER_TRIED=$RANK
+  launch_once
+  [[ -n "$BG_NAME" ]] && break
 
-# ---- 限流/不可用自动处置：退避重试同模型一次 → 仍限流/不可用切 glm 兜底重试一次 ----
-FALLBACK_REASON=""
-RETRY_EXHAUSTED=0
-if [[ -z "$BG_NAME" ]]; then
   if rate_limited; then
     printf 'RETRY=1 backoff=%ss\n' "${CB_BACKOFF_SECS:-30}"
     sleep "${CB_BACKOFF_SECS:-30}"
     launch_once
+    if rate_limited; then
+      FALLBACK_REASON="ratelimit"
+      if [[ "$RANK" -lt "$LADDER_LEN" ]]; then
+        NEXT=$((RANK + 1)); NEXT_IDX=$((NEXT - 1))
+        printf 'FALLBACK=%s rate=%s rank=%s reason=ratelimit\n' "${LADDER_ID[$NEXT_IDX]}" "${LADDER_RATE[$NEXT_IDX]}" "$NEXT"
+        FALLBACK_RANK="$NEXT"; RANK="$NEXT"; continue
+      fi
+      LADDER_EXHAUSTED=1; break
+    fi
+    break   # 同档重试成功
+  elif model_unavailable; then
+    FALLBACK_REASON="unavailable"
+    if [[ "$RANK" -lt "$LADDER_LEN" ]]; then
+      NEXT=$((RANK + 1)); NEXT_IDX=$((NEXT - 1))
+      printf 'FALLBACK=%s rate=%s rank=%s reason=unavailable\n' "${LADDER_ID[$NEXT_IDX]}" "${LADDER_RATE[$NEXT_IDX]}" "$NEXT"
+      FALLBACK_RANK="$NEXT"; RANK="$NEXT"; continue
+    fi
+    LADDER_EXHAUSTED=1; break
   fi
-  if rate_limited || model_unavailable; then
-    if model_unavailable && ! rate_limited; then FALLBACK_REASON="unavailable"; else FALLBACK_REASON="ratelimit"; fi
-    printf 'FALLBACK=glm-5.3-flash reason=%s\n' "$FALLBACK_REASON"
-    MODEL="glm-5.3-flash"; RATE="x0.08"; MODEL_SOURCE="fallback"
-    MODEL_ARGS=(--model "$MODEL")
-    assemble_cb_cmd
-    launch_once
-  fi
-  if rate_limited || model_unavailable; then RETRY_EXHAUSTED=1; fi
+  break   # 成功或普通失败（非限流/不可用）不在阶梯内继续
+done
+if [[ "$LADDER_EXHAUSTED" == "1" ]]; then
+  printf 'LADDER_EXHAUSTED=%s\n' "$LADDER_LEN"
 fi
 
 # ---- --name 发射后不管：派发即返回，不等待会话结果 ----
@@ -553,10 +593,10 @@ if [[ "$TIMED_OUT" == "1" ]]; then
 elif [[ "$CB_EXIT" -ne 0 ]]; then
   echo "[cb_run] codebuddy 退出码非零: $CB_EXIT" >&2
   FINAL="$CB_EXIT"
-elif [[ "$RETRY_EXHAUSTED" == "1" ]]; then
-  # 限流/不可用重试与兜底都失败（429 场景 CLI 自身仍返回 0，必须显式判失败）
-  echo "[cb_run] 限流/不可用退避与兜底均失败" >&2
-  FINAL=1
+elif [[ "$LADDER_EXHAUSTED" == "1" ]]; then
+  # 性价比阶梯全链耗尽（429 场景 CLI 自身仍返回 0，必须显式判失败）
+  echo "[cb_run] 性价比阶梯全链耗尽: $LADDER_LEN 档" >&2
+  FINAL=96
 elif [[ "$ALERT" == "1" ]]; then
   FINAL=3
 elif [[ -n "$EXTRACT_TAG" && -z "$BLOCK" ]]; then
@@ -570,10 +610,8 @@ elif [[ -n "$EXTRACT_TAG" && -z "$BLOCK" ]]; then
   fi
 fi
 
-# ---- 输出：--verdict 判决摘要；--extract/--report 块+元信息；旧模式全量打屏 ----
-if [[ "$VERDICT_OPT" == "1" ]]; then
-  # FILES：worktree 场景改动不在原目录，按裁定标注 <worktree>，不做路径解析；
-  # git 仓库用 git status --short；非 git 目录回退为「本次运行期间被修改的文件」
+# ---- 改动文件计数：worktree 标 <worktree>；git 仓库用 git status；非 git 用启动时间戳 find ----
+count_changed() {
   FILES_VAL=0
   FILES_LIST=""
   if [[ -n "$WORKTREE" ]]; then
@@ -585,7 +623,6 @@ if [[ "$VERDICT_OPT" == "1" ]]; then
       FILES_LIST="$(printf '%s\n' "$_full_list" | head -20)"
     fi
   else
-    # 非 git 目录：以脚本启动时间戳为界；取不到标 n/a，不写 0 冒充
     FILES_VAL="n/a"
     if _stamp="$(mktemp "${TMPDIR:-/tmp}/cb_run_stamp.XXXXXX" 2>/dev/null)" \
        && touch -t "$(date -r "$START_TS" +%Y%m%d%H%M.%S)" "$_stamp" 2>/dev/null \
@@ -602,7 +639,25 @@ if [[ "$VERDICT_OPT" == "1" ]]; then
       rm -f "$_stamp" 2>/dev/null || true
     fi
   fi
+}
+count_changed
 
+# SUSPECT=no-output：rc=0 + 改动数 0 + result 去空白 <40 字符 → 只打屏提示，不改退出码
+detect_suspect() {
+  local compact
+  SUSPECT=0
+  if [[ "$CB_EXIT" -eq 0 && "$FINAL" -eq 0 && "$FILES_VAL" == "0" ]]; then
+    compact="$(printf '%s' "$1" | tr -d '[:space:]')"
+    if [[ ${#compact} -lt 40 ]]; then
+      SUSPECT=1
+      printf 'SUSPECT=no-output\n'
+    fi
+  fi
+}
+[[ "$VERDICT_OPT" != "1" && -z "$BG_NAME" ]] && detect_suspect "$(cat "$LOG_FILE" 2>/dev/null || true)"
+
+# ---- 输出：--verdict 判决摘要；--extract/--report 块+元信息；旧模式全量打屏 ----
+if [[ "$VERDICT_OPT" == "1" ]]; then
   # 解析 json：取 result/is_error/num_turns；任何异常都按解析失败回退（打屏日志尾 40 行）
   PARSE_FAIL=0
   IS_ERROR=0
@@ -664,6 +719,7 @@ PYEOF
   else
     PARSE_FAIL=1
   fi
+  detect_suspect "${RESULT_TEXT:-$(cat "$LOG_FILE" 2>/dev/null || true)}"
 
   # 复用上面定义的 rate_limited()：stderr 优先、只认真实限流文案（裸 429 子串会误伤 UUID）
   RATE_LIMITED=0
@@ -681,8 +737,11 @@ PYEOF
     fi
     printf 'LOG=%s\n' "$LOG_FILE"
   else
-    printf 'RC=%s ELAPSED=%s TURNS=%s FILES=%s%s\n' "$FINAL" "$elapsed" "${NUM_TURNS:-?}" "$FILES_VAL" "$([[ "$RATE_LIMITED" == "1" ]] && echo " HINT=限流（已退避重试/兜底）")"
-    printf 'MODEL=%s rate=%s FALLBACK=%s\n' "${MODEL:-<cli-default>}" "${RATE:-?}" "${FALLBACK_REASON:-none}"
+    printf 'RC=%s ELAPSED=%s TURNS=%s FILES=%s MODEL=%s LADDER=%s%s%s\n' \
+      "$FINAL" "$elapsed" "${NUM_TURNS:-?}" "$FILES_VAL" "${MODEL:-<cli-default>}" "$LADDER_TRIED" \
+      "$([[ "$RATE_LIMITED" == "1" ]] && echo " HINT=限流（已退避重试/降级）")" \
+      "$([[ "$SUSPECT" == "1" ]] && echo " SUSPECT=1")"
+    printf 'FALLBACK=%s rank=%s\n' "${FALLBACK_REASON:-none}" "${FALLBACK_RANK:-0}"
     [[ -n "$FILES_LIST" ]] && printf '%s\n' "$FILES_LIST"
     if [[ -n "$RESULT_TEXT" ]]; then
       printf '%s\n' "$RESULT_TEXT" | grep -E '通过|失败|(^|[^A-Za-z])OK([^A-Za-z]|$)|Ran [0-9]+ tests?' | cut -c1-200 | head -5 || true

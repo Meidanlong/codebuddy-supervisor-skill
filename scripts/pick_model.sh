@@ -4,11 +4,13 @@
 # 用法:
 #   pick_model.sh             # 每次都重新解析本机账号模型目录（不用任何缓存命中）
 #   pick_model.sh --info      # 输出 "<id> rate=x0.00"（无倍率时 rate=?），供派发首行打屏
+#   pick_model.sh --list      # 按倍率升序输出候选链，每行 "id rate=x.xx"（供逐级降级）
 #   pick_model.sh --refresh   # 兼容旧调用；语义同默认（永远重新解析）
 #   pick_model.sh --verbose   # 打印选型过程到 stderr
 #
 # 输出:
-#   stdout = 模型 id（如 hy4flash-free）；--info 时为 "<id> rate=x0.00"
+#   stdout = 模型 id（如 hy4flash-free）；--info 时为 "<id> rate=x0.00"；
+#            --list 时为按倍率升序的候选链（每行 "id rate=x.xx"）
 #   取不到时退出码 1、不输出任何内容 —— 调用方应省略 --model，让 CLI 用它自己的默认
 #
 # 数据源:
@@ -36,10 +38,12 @@ TODAY="$(date +%Y-%m-%d)"
 LOCAL_STORAGE="${CB_LOCAL_STORAGE_DIR:-$HOME/.codebuddy/local_storage}"
 VERBOSE=0
 INFO=0
+LIST=0
 for a in "$@"; do
   case "$a" in
     --verbose) VERBOSE=1 ;;
     --info)    INFO=1 ;;
+    --list)    LIST=1 ;;
     --refresh) : ;;   # 兼容旧调用：默认行为已是每次重新解析
   esac
 done
@@ -57,6 +61,7 @@ const path = require("path");
 const dir = process.argv[1];
 const verbose = process.argv[2] === "1";
 const withInfo = process.argv[3] === "1";
+const listMode = process.argv[4] === "1";
 const log = (m) => { if (verbose) process.stderr.write(`[pick_model] ${m}\n`); };
 
 let files;
@@ -104,26 +109,35 @@ for (const { p } of files) {
     .filter((m) => !Number.isNaN(m._rate));
   if (!pool.length) { log(`${path.basename(p)}: 有模型但倍率不可解析`); continue; }
 
-  const minRate = Math.min(...pool.map((m) => m._rate));
-  const same = pool
-    .filter((m) => m._rate === minRate)
-    .sort((a, b) =>
-      (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0) ||
-      (b.maxInputTokens || 0) - (a.maxInputTokens || 0) ||
-      (b.supportsToolCall ? 1 : 0) - (a.supportsToolCall ? 1 : 0) ||
-      String(a.id).localeCompare(String(b.id))
-    );
+  const tie = (a, b) =>
+    (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0) ||
+    (b.maxInputTokens || 0) - (a.maxInputTokens || 0) ||
+    (b.supportsToolCall ? 1 : 0) - (a.supportsToolCall ? 1 : 0) ||
+    String(a.id).localeCompare(String(b.id));
+  const sorted = [...pool].sort((a, b) => a._rate - b._rate || tie(a, b));
+  const first = sorted[0];
+  const minRate = first._rate;
 
-  log(`${path.basename(p)}: ${found.size} 个模型，最低倍率 x${minRate.toFixed(2)}，同档 ${same.length} 个 → ${same[0].id}`);
+  if (listMode) {
+    for (const m of sorted) process.stdout.write(`${m.id} rate=x${m._rate.toFixed(2)}\n`);
+    process.exit(0);
+  }
+
+  log(`${path.basename(p)}: ${found.size} 个模型，最低倍率 x${minRate.toFixed(2)}，候选链 ${sorted.length} 档 → ${first.id}`);
   process.stdout.write(withInfo
-    ? `${same[0].id} rate=x${minRate.toFixed(2)}`
-    : same[0].id);
+    ? `${first.id} rate=x${minRate.toFixed(2)}`
+    : first.id);
   process.exit(0);
 }
 
 log("所有 entry 缓存均无可用模型表");
 process.exit(1);
-' "$LOCAL_STORAGE" "$VERBOSE" "$INFO" 2>"$NODE_ERR")"
+' "$LOCAL_STORAGE" "$VERBOSE" "$INFO" "$LIST" 2>"$NODE_ERR")"
+
+if [[ "$LIST" == "1" ]]; then
+  printf '%s\n' "$RESULT"
+  exit 0
+fi
 
 [[ -n "$RESULT" ]] || exit 1
 if [[ "$INFO" == "1" ]]; then
