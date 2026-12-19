@@ -6,6 +6,31 @@
 args=("$@")
 last="${args[${#args[@]}-1]}"
 
+# 限流 / 不可用模拟：按调用次数在前 N 次返回真实文案（stderr），限流时 rc 仍为 0（与实测一致）
+if [[ -n "${STUB_RATE_LIMIT_TIMES:-}" || -n "${STUB_UNAVAILABLE_TIMES:-}" ]]; then
+  sf="${STUB_STATE_FILE:?STUB_STATE_FILE required}"
+  n=0; [[ -f "$sf" ]] && n="$(cat "$sf" 2>/dev/null || echo 0)"
+  n=$((n+1)); printf '%s\n' "$n" > "$sf"
+  rt="${STUB_RATE_LIMIT_TIMES:-0}"; ut="${STUB_UNAVAILABLE_TIMES:-0}"
+  if [[ "$n" -le "$rt" ]]; then
+    printf '429 您的使用量已超出频率限制，请稍后重试 (stub)\n' >&2
+    printf 'STUB_RATE_LIMITED attempt=%s\n' "$n"
+    exit 0
+  fi
+  if [[ "$n" -le "$ut" ]]; then
+    printf '400 model [stub-model] is not allowed for user type [enterprise_user] (stub)\n' >&2
+    printf 'STUB_UNAVAILABLE attempt=%s\n' "$n"
+    exit 1
+  fi
+fi
+
+# 模型回显：验证 --model 实际取值（兜底是否切到 glm）
+if [[ "${STUB_ECHO_MODEL:-0}" == "1" ]]; then
+  for ((i=0; i<${#args[@]}; i++)); do
+    if [[ "${args[i]}" == "--model" ]]; then printf 'STUB_MODEL=%s\n' "${args[i+1]}"; fi
+  done
+fi
+
 # 黑名单用例：在 CB 内部日志目录写入一条含危险命令的新日志（cb_run 会扫到）。
 # 危险字面量在运行时拼接，避免源码里出现完整危险串。
 if [[ "${STUB_BLACKLIST_LOG:-0}" == "1" ]]; then

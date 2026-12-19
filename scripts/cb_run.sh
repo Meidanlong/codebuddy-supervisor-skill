@@ -23,9 +23,10 @@
 #   --prompt-file <文件>  从文件读取任务描述（支持中文多行）；
 #                        与位置任务描述互斥（此时 cwd/model 用 CB_CWD/CB_MODEL 传）。
 #   --verdict             判决输出模式（显式开启；默认关闭=旧行为）：改用 --output-format json，
-#                        stdout 只给判决摘要：
-#                          首行 RC=<code> ELAPSED=<秒> TURNS=<num_turns> FILES=<改动文件数>
-#                          （限流时追加 HINT=限流，可切 CB_MODEL=glm-5.3-flash）
+#                        stdout 给判决摘要（第 1 行始终是 model=/rate=，所有模式通用）：
+#                          第 1 行 model=<id> rate=<x0.00|?>
+#                          第 2 行 RC=<code> ELAPSED=<秒> TURNS=<num_turns> FILES=<改动文件数>
+#                          第 3 行 MODEL=<id> rate=<x0.00|?> FALLBACK=<none|ratelimit|unavailable>
 #                          其次 git status --short 改动清单（≤20 行）
 #                          再次验证结论行（从 result 提取，≤5 行）
 #                          失败（rc≠0 或 is_error=true）时追加失败摘要（尾 40 行）
@@ -50,11 +51,14 @@
 #
 # 默认值:
 #   cwd   = ~/workspace
-#   model = 动态选型（默认）：取本机模型目录里倍率最低的一档（性价比最高），
-#           结果按天缓存到 <skill根>/.cache/model，每日只解析一次；
-#           取不到时不传 --model，交给 CLI 用它自己的默认。
-#           显式指定：CB_MODEL 环境变量 / 位置参数第 3 个 / --refresh 由 pick_model.sh 处理
-#           强制刷新缓存：scripts/pick_model.sh --refresh
+#   model = 每次任务开始动态解析本机账号模型目录（~/.codebuddy/local_storage/entry_*.info），
+#           取倍率最低一档（x0.00 免费优先），同倍率按 isDefault → 上下文大 → 支持工具调用排序；
+#           不读隔日缓存（.cache/model 只写当日记录、不参与选型）；取不到时不传 --model。
+#           同一任务多批次复用首行解析结果：后续批次传 CB_MODEL_ID/CB_RATE，不重复解析。
+#           显式指定：CB_MODEL 环境变量 / 位置参数第 3 个（用户点名优先）。
+#   限流/不可用：stderr 命中「使用量已超出频率限制」/^429 → RETRY=1 backoff=30s 同模型重试一次；
+#           仍限流或 400 not allowed → FALLBACK=glm-5.3-flash reason=ratelimit|unavailable 重试一次。
+#           退避秒数可用 CB_BACKOFF_SECS 覆盖（测试置 0，生产默认 30）。
 #
 # 本机适配（脚本自动处理，通常不用管）:
 #   CB_ENV_FILE      凭证文件路径，默认 <skill根>/.env.local（已被 .gitignore 忽略）
@@ -325,17 +329,23 @@ fi
 mkdir -p "$CWD"
 cd "$CWD" || { echo "无法进入目录: $CWD" >&2; exit 2; }
 
-# ---- 动态选模型：未显式指定时，按"倍率最低 + 同档取能力最强"自动挑，按天缓存 ----
+# ---- 模型：每次任务开始动态解析最低倍率档；不读隔日缓存；多批次可复用首行解析结果 ----
 MODEL_SOURCE="explicit"
-if [[ -z "$MODEL" ]]; then
-  if picked_model="$(bash "$SKILL_ROOT/scripts/pick_model.sh" 2>/dev/null)" && [[ -n "$picked_model" ]]; then
-    MODEL="$picked_model"; MODEL_SOURCE="auto"
+RATE="?"
+if [[ -n "${CB_MODEL_ID:-}" ]]; then
+  # 同一任务内后续批次复用首行 model=/rate=，不重复解析
+  MODEL="$CB_MODEL_ID"; RATE="${CB_RATE:-?}"; MODEL_SOURCE="reuse"
+elif [[ -z "$MODEL" ]]; then
+  if picked_info="$(bash "$SKILL_ROOT/scripts/pick_model.sh" --info 2>/dev/null)" && [[ -n "$picked_info" ]]; then
+    MODEL="${picked_info%% *}"; RATE="${picked_info#*rate=}"; MODEL_SOURCE="auto"
   else
-    MODEL=""; MODEL_SOURCE="cli-default"
+    MODEL=""; RATE="?"; MODEL_SOURCE="cli-default"
   fi
 fi
 MODEL_ARGS=()
 [[ -n "$MODEL" ]] && MODEL_ARGS=(--model "$MODEL")
+# 派发首行：本次模型（所有输出模式统一，后续 FALLBACK 会另起一行说明切换）
+printf 'model=%s rate=%s\n' "${MODEL:-<cli-default>}" "${RATE:-?}"
 
 # ---- 工具白名单：默认注入 6 个（省轮次）；CB_TOOLS=default 不加参数（旧行为）；其他值透传 ----
 TOOLS_DESC="<default-6>"
@@ -393,18 +403,21 @@ BG_ARGS=()
 OUT_FMT_ARGS=(--output-format text)
 [[ "$VERDICT_OPT" == "1" && -z "$BG_NAME" ]] && OUT_FMT_ARGS=(--output-format json)
 
-CB_CMD=(codebuddy -p \
-  "${OUT_FMT_ARGS[@]}" \
-  "${PORT_ARGS[@]+"${PORT_ARGS[@]}"}" \
-  "${PERM_ARGS[@]}" \
-  --autocompact auto \
-  "${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"}" \
-  "${FORK_ARGS[@]+"${FORK_ARGS[@]}"}" \
-  "${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"}" \
-  "${TOOLS_ARGS[@]+"${TOOLS_ARGS[@]}"}" \
-  "${WORKTREE_ARGS[@]+"${WORKTREE_ARGS[@]}"}" \
-  "${BG_ARGS[@]+"${BG_ARGS[@]}"}" \
-  "$FULL_PROMPT")
+assemble_cb_cmd() {
+  CB_CMD=(codebuddy -p \
+    "${OUT_FMT_ARGS[@]}" \
+    "${PORT_ARGS[@]+"${PORT_ARGS[@]}"}" \
+    "${PERM_ARGS[@]}" \
+    --autocompact auto \
+    "${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"}" \
+    "${FORK_ARGS[@]+"${FORK_ARGS[@]}"}" \
+    "${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"}" \
+    "${TOOLS_ARGS[@]+"${TOOLS_ARGS[@]}"}" \
+    "${WORKTREE_ARGS[@]+"${WORKTREE_ARGS[@]}"}" \
+    "${BG_ARGS[@]+"${BG_ARGS[@]}"}" \
+    "$FULL_PROMPT")
+}
+assemble_cb_cmd
 
 # ---- 进程组：优先 setsid，缺失用 python3 os.setsid trampoline，都不可用则降级普通启动并 WARN ----
 HAVE_SETSID=0
@@ -419,34 +432,76 @@ else
   echo "[cb_run] WARN: setsid 与 python3 均不可用，无法建独立进程组；--timeout 仅杀主进程，孙进程可能残留" >&2
 fi
 
-START_TS=$(date +%s)
-(
-  case "$LAUNCH_MODE" in
-    setsid) exec setsid "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
-    py)     exec "$PY_BIN" -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
-    *)      exec "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
-  esac
-) > "$LOG_FILE" 2> >(tee "$LOG_FILE.err" >&2) &
-CB_PID=$!
-chmod 600 "$LOG_FILE.err" 2>/dev/null || true
+# ---- 单次派发（含超时监控）；重试时复用同一日志路径，覆盖为最后一次尝试 ----
+launch_once() {
+  : > "$LOG_FILE" 2>/dev/null || true
+  : > "$LOG_FILE.err" 2>/dev/null || true
+  START_TS=$(date +%s)
+  (
+    case "$LAUNCH_MODE" in
+      setsid) exec setsid "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
+      py)     exec "$PY_BIN" -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
+      *)      exec "${CB_CMD[@]+"${CB_CMD[@]}"}" ;;
+    esac
+  ) > "$LOG_FILE" 2> >(tee "$LOG_FILE.err" >&2) &
+  CB_PID=$!
+  chmod 600 "$LOG_FILE.err" 2>/dev/null || true
 
-# ---- 超时监控：bash 3.2 无 timeout，用 kill -0 + sleep 轮询，超时杀整组；--bg 发射后不管，跳过 ----
-elapsed=0
-TIMED_OUT=0
-if [[ -n "$TIMEOUT_SECS" && "$TIMEOUT_SECS" -gt 0 && -z "$BG_NAME" ]]; then
-  while kill -0 "$CB_PID" 2>/dev/null; do
-    elapsed=$(( $(date +%s) - START_TS ))
-    if [[ "$elapsed" -ge "$TIMEOUT_SECS" ]]; then
-      TIMED_OUT=1
-      kill_cb_group
-      break
-    fi
-    sleep 1
-  done
+  elapsed=0; TIMED_OUT=0
+  # bash 3.2 无 timeout，用 kill -0 + sleep 轮询，超时杀整组；--bg 发射后不管，跳过
+  if [[ -n "$TIMEOUT_SECS" && "$TIMEOUT_SECS" -gt 0 && -z "$BG_NAME" ]]; then
+    while kill -0 "$CB_PID" 2>/dev/null; do
+      elapsed=$(( $(date +%s) - START_TS ))
+      if [[ "$elapsed" -ge "$TIMEOUT_SECS" ]]; then
+        TIMED_OUT=1
+        kill_cb_group
+        break
+      fi
+      sleep 1
+    done
+  fi
+  wait "$CB_PID" 2>/dev/null
+  CB_EXIT=$?
+  elapsed=$(( $(date +%s) - START_TS ))
+}
+
+# 限流/不可用判定：stderr 优先，stderr 无内容才扫日志；只认真实文案，裸 429 子串会误伤 UUID
+rate_limited() {
+  if [[ -s "$LOG_FILE.err" ]]; then
+    grep -qE '使用量已超出频率限制|^429 您的使用量' "$LOG_FILE.err" 2>/dev/null
+  else
+    grep -qE '使用量已超出频率限制|^429 您的使用量' "$LOG_FILE" 2>/dev/null
+  fi
+}
+model_unavailable() {
+  if [[ -s "$LOG_FILE.err" ]]; then
+    grep -qE '400 .*not allowed|model \[[^]]+\] is not allowed' "$LOG_FILE.err" 2>/dev/null
+  else
+    grep -qE '400 .*not allowed|model \[[^]]+\] is not allowed' "$LOG_FILE" 2>/dev/null
+  fi
+}
+
+launch_once
+
+# ---- 限流/不可用自动处置：退避重试同模型一次 → 仍限流/不可用切 glm 兜底重试一次 ----
+FALLBACK_REASON=""
+RETRY_EXHAUSTED=0
+if [[ -z "$BG_NAME" ]]; then
+  if rate_limited; then
+    printf 'RETRY=1 backoff=%ss\n' "${CB_BACKOFF_SECS:-30}"
+    sleep "${CB_BACKOFF_SECS:-30}"
+    launch_once
+  fi
+  if rate_limited || model_unavailable; then
+    if model_unavailable && ! rate_limited; then FALLBACK_REASON="unavailable"; else FALLBACK_REASON="ratelimit"; fi
+    printf 'FALLBACK=glm-5.3-flash reason=%s\n' "$FALLBACK_REASON"
+    MODEL="glm-5.3-flash"; RATE="x0.08"; MODEL_SOURCE="fallback"
+    MODEL_ARGS=(--model "$MODEL")
+    assemble_cb_cmd
+    launch_once
+  fi
+  if rate_limited || model_unavailable; then RETRY_EXHAUSTED=1; fi
 fi
-wait "$CB_PID" 2>/dev/null
-CB_EXIT=$?
-elapsed=$(( $(date +%s) - START_TS ))
 
 # ---- --name 发射后不管：派发即返回，不等待会话结果 ----
 if [[ -n "$BG_NAME" ]]; then
@@ -498,6 +553,10 @@ if [[ "$TIMED_OUT" == "1" ]]; then
 elif [[ "$CB_EXIT" -ne 0 ]]; then
   echo "[cb_run] codebuddy 退出码非零: $CB_EXIT" >&2
   FINAL="$CB_EXIT"
+elif [[ "$RETRY_EXHAUSTED" == "1" ]]; then
+  # 限流/不可用重试与兜底都失败（429 场景 CLI 自身仍返回 0，必须显式判失败）
+  echo "[cb_run] 限流/不可用退避与兜底均失败" >&2
+  FINAL=1
 elif [[ "$ALERT" == "1" ]]; then
   FINAL=3
 elif [[ -n "$EXTRACT_TAG" && -z "$BLOCK" ]]; then
@@ -606,14 +665,9 @@ PYEOF
     PARSE_FAIL=1
   fi
 
-  # 限流判定：只认真实限流文案（裸 429 子串会命中日志里的 UUID，已实测误报）；
-  # 范围收窄到本次运行的 stderr（<日志>.err）优先，stderr 无内容才兜底扫日志
+  # 复用上面定义的 rate_limited()：stderr 优先、只认真实限流文案（裸 429 子串会误伤 UUID）
   RATE_LIMITED=0
-  if [[ -s "$LOG_FILE.err" ]]; then
-    grep -qE '使用量已超出频率限制|^429 您的使用量' "$LOG_FILE.err" 2>/dev/null && RATE_LIMITED=1
-  elif grep -qE '使用量已超出频率限制|^429 您的使用量' "$LOG_FILE" 2>/dev/null; then
-    RATE_LIMITED=1
-  fi
+  rate_limited && RATE_LIMITED=1
 
   if [[ "$PARSE_FAIL" == "1" ]]; then
     echo "[cb_run] verdict 解析失败（非 JSON/超时/模型异常），回退日志尾 40 行" >&2
@@ -623,11 +677,12 @@ PYEOF
       tail -40 "$LOG_FILE.err"
     fi
     if [[ "$RATE_LIMITED" == "1" ]]; then
-      echo "HINT=限流，可切 CB_MODEL=glm-5.3-flash"
+      echo "HINT=限流（已按口径退避重试/兜底）"
     fi
     printf 'LOG=%s\n' "$LOG_FILE"
   else
-    printf 'RC=%s ELAPSED=%s TURNS=%s FILES=%s%s\n' "$FINAL" "$elapsed" "${NUM_TURNS:-?}" "$FILES_VAL" "$([[ "$RATE_LIMITED" == "1" ]] && echo " HINT=限流，可切 CB_MODEL=glm-5.3-flash")"
+    printf 'RC=%s ELAPSED=%s TURNS=%s FILES=%s%s\n' "$FINAL" "$elapsed" "${NUM_TURNS:-?}" "$FILES_VAL" "$([[ "$RATE_LIMITED" == "1" ]] && echo " HINT=限流（已退避重试/兜底）")"
+    printf 'MODEL=%s rate=%s FALLBACK=%s\n' "${MODEL:-<cli-default>}" "${RATE:-?}" "${FALLBACK_REASON:-none}"
     [[ -n "$FILES_LIST" ]] && printf '%s\n' "$FILES_LIST"
     if [[ -n "$RESULT_TEXT" ]]; then
       printf '%s\n' "$RESULT_TEXT" | grep -E '通过|失败|(^|[^A-Za-z])OK([^A-Za-z]|$)|Ran [0-9]+ tests?' | cut -c1-200 | head -5 || true
