@@ -24,12 +24,13 @@ elif [[ "${1:-}" == "--full" ]]; then MODE="--full"; fi
 # 文件路径 → 组
 file_group() {
   case "$1" in
+    # 更具体的 nightly 规则必须排在通用 doc/runner 之前（case 先匹配先生效）
+    references/nightly-review.md|scripts/cbs_nightly.sh|scripts/*nightly*|tests/*nightly*) printf 'nightly' ;;
     SKILL.md|README.md|references/*.md) printf 'doc' ;;
     scripts/cb_receipt.sh) printf 'receipt' ;;
     scripts/daily_review.sh) printf 'review' ;;
     scripts/est_hint.sh|references/estimates.md) printf 'estimate' ;;
     scripts/pick_model.sh|references/models.md) printf 'picker' ;;
-    scripts/*nightly*|references/nightly-review.md) printf 'nightly' ;;
     scripts/cb_run.sh|tests/run.sh) printf 'runner' ;;
     *) printf 'UNKNOWN' ;;
   esac
@@ -592,6 +593,24 @@ printf 'ok' > "$NH/.codebuddy/reviews/.nightly-2026-12-19.lock"
 env -i HOME="$NH" PATH="$BASIC_PATH" /bin/bash "$CN" --date 2026-12-19 > "$TMP/nightly_skip.out" 2>"$TMP/nightly_skip.err"; rc=$?
 assert_eq "$rc" "0" "用例24 预置锁退出码 0"
 assert_grep 'SKIP' "$TMP/nightly_skip.out" "用例24 预置 ok 锁输出 SKIP"
+# 24d 域映射 bug 回归：nightly 具体规则优先于通用 doc/runner
+assert_eq "$(file_group 'references/nightly-review.md')" "nightly" "用例24d nightly-review.md 映射 nightly"
+assert_eq "$(file_group 'scripts/cbs_nightly.sh')" "nightly" "用例24d cbs_nightly.sh 映射 nightly"
+assert_eq "$(file_group 'tests/nightly_extra.sh')" "nightly" "用例24d tests/*nightly* 映射 nightly"
+assert_eq "$(file_group 'SKILL.md')" "doc" "用例24d SKILL.md 仍映射 doc（并存）"
+assert_eq "$(file_group 'scripts/cb_run.sh')" "runner" "用例24d cb_run.sh 仍映射 runner（未变）"
+# 24e 模拟改动集含 nightly 文件：--changed 输出含 nightly 且仍含 doc
+# 用 CB_TEST_NO_RECURSE 防止子脚本再次进入 24e 造成递归
+if [[ "${CB_TEST_NO_RECURSE:-}" != "1" ]]; then
+  printf '\n' >> references/nightly-review.md
+  printf '\n' >> SKILL.md
+  subout="$(CB_TEST_NO_RECURSE=1 /bin/bash "$ROOT/tests/run.sh" --changed 2>&1 | grep '^GROUPS=' | head -1)"
+  git -C "$ROOT" checkout -- references/nightly-review.md SKILL.md 2>/dev/null
+  assert_grep 'nightly' <(printf '%s\n' "$subout") "用例24e --changed 改动集含 nightly 文件时输出含 nightly"
+  assert_grep 'doc' <(printf '%s\n' "$subout") "用例24e 同时仍含 doc（并存）"
+else
+  ok "用例24e 子脚本内跳过递归（由父用例验证）"
+fi
 fi # /nightly
 
 echo "GROUPS=$SEL_GROUPS PASS=$PASS FAIL=$FAIL"
