@@ -6,7 +6,7 @@
 #   cb_receipt.sh --secs 21366 [--precise]            # 只测耗时格式化
 #
 # 回执单行格式（不取 session，不上屏）:
-#   回执｜<批名>｜结果: 通过|失败|blocked｜耗时: <人话>｜计费token: in=X out=Y｜产物: <路径或commit>｜<一句话>
+#   回执｜<批名>｜结果: 通过|失败|阻塞｜耗时: <人话>｜计费token: in=X out=Y｜产物: <路径或commit>｜<一句话>
 #   —— 结果只用中文「通过|失败|阻塞」；耗时/token 脚本算，取不到写 n/a，不编造。
 #
 # 耗时人话（--precise 输出 Xh Ym Zs）:
