@@ -390,7 +390,7 @@ codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions \
 
 **关键副作用**：`.env.local` 里的 `CODEBUDDY_API_KEY` **必须注释掉**。留着会走 api-key 通道，把刚登录好的平台态顶掉，反而 block。`cb_run.sh` 已改为"未加载 Key 属正常"，`.env.local` 备份为 `.env.local.bak.<日期>`。
 
-**模型档位技术事实**：`hy3` 对企业账号直接 `400 model [hy3] is not allowed for user type [enterprise_user]`，写死模型名就会踩这种突然 400。现行口径是每次任务开始实时解析 `~/.codebuddy/local_storage/entry_*.info`，按倍率升序建性价比阶梯（`scripts/pick_model.sh --list`），同倍率按 isDefault → 上下文大 → 支持工具调用排序；限流/不可用沿链逐级降级，不写死兜底档。取不到模型表时脚本退出码 1、不输出，`cb_run.sh` 省略 `--model` 交 CLI 默认。`entry_*.info` 有几十份且**最新那份不一定含模型表**，必须按 mtime 从新到旧逐个探测，不能只读最新一份。
+**模型档位技术事实**：写死任何模型名都会踩服务端调整的坑（可能变成 `400 not allowed`），所以默认档每次任务开始实时解析 `~/.codebuddy/local_storage/entry_*.info`，按倍率升序建性价比阶梯（`scripts/pick_model.sh --list`），同倍率按 isDefault → 上下文大 → 支持工具调用排序；限流/不可用沿链逐级降级，不写死兜底档。取不到模型表时脚本退出码 1、不输出，`cb_run.sh` 省略 `--model` 交 CLI 默认。`entry_*.info` 有几十份且**最新那份不一定含模型表**，必须按 mtime 从新到旧逐个探测，不能只读最新一份。
 
 ## cb-supervisor v2 改造实测：工具白名单、并发与判决输出（2026-12-16，cb-supervisor）
 

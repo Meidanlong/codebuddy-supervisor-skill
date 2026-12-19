@@ -562,7 +562,7 @@ CodeBuddy 报回的环境类问题（缺依赖、路径错、命令拼错、网�
 
 **并发口径**：免费档默认并发上限 **2**；降级到非免费档时可到 **4**。依据是**账号级限流，并发越高越早打满**。
 
-> 倍率/价格随时变，以本机 `~/.codebuddy/local_storage/entry_*.info` 实时查询为准；档位明细见 `references/models.md`。`hy3` 已停用（企业账号 `400 model not allowed`），遇到旧文档写 `hy3` 按本节口径处理。
+> 倍率/价格随时变，以本机 `~/.codebuddy/local_storage/entry_*.info` 实时查询为准；档位明细见 `references/models.md`。某档限流或不可用由阶梯自动降级，不在文档里点名判断。
 
 ### 工作目录
 

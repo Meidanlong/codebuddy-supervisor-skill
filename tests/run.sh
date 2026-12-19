@@ -309,6 +309,7 @@ for f in "$SKILL_MD" "$README_MD" "$MODELS_MD" "$LESSONS_MD"; do
   if [[ "$f" != "$LESSONS_MD" ]]; then
     assert_grep '倍率最低' "$f" "用例20 $(basename "$f") 含最低倍率动态选型口径"
     if grep -qE '阶梯|逐级' "$f"; then ok "用例20 $(basename "$f") 含阶梯/逐级口径"; else bad "用例20 $(basename "$f") 含阶梯/逐级口径" "未命中"; fi
+    assert_nogrep 'hy3' "$f" "用例20 $(basename "$f") 不含具体模型 hy3"
   fi
   assert_nogrep '一律 `CB_MODEL=glm-5.3-flash`' "$f" "用例20 $(basename "$f") 无一律 glm 残留"
   assert_nogrep '切 glm-5.3-flash 兜底' "$f" "用例20 $(basename "$f") 无切 glm 固定兜底残留"
