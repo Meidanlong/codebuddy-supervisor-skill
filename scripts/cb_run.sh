@@ -491,9 +491,9 @@ rate_limited() {
 }
 model_unavailable() {
   if [[ -s "$LOG_FILE.err" ]]; then
-    grep -qE '400 .*not allowed|model \[[^]]+\] is not allowed' "$LOG_FILE.err" 2>/dev/null
+    grep -qE 'service info not found|not allowed|enterprise_user' "$LOG_FILE.err" 2>/dev/null
   else
-    grep -qE '400 .*not allowed|model \[[^]]+\] is not allowed' "$LOG_FILE" 2>/dev/null
+    grep -qE 'service info not found|not allowed|enterprise_user' "$LOG_FILE" 2>/dev/null
   fi
 }
 
@@ -585,7 +585,7 @@ LINES=$(awk 'END{print NR+0}' "$LOG_FILE" 2>/dev/null || echo 0)
 BLOCK=""
 [[ -n "$EXTRACT_TAG" ]] && BLOCK="$(extract_last_block "$LOG_FILE" "$EXTRACT_TAG")"
 
-# ---- 退出码优先级：92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0 ----
+# ---- 退出码优先级：92 > CB 非零码 > 空转 96 > 黑名单 3 > 缺块 93 > 0 ----
 FINAL=0
 if [[ "$TIMED_OUT" == "1" ]]; then
   FINAL=92
@@ -593,6 +593,10 @@ if [[ "$TIMED_OUT" == "1" ]]; then
 elif [[ "$CB_EXIT" -ne 0 ]]; then
   echo "[cb_run] codebuddy 退出码非零: $CB_EXIT" >&2
   FINAL="$CB_EXIT"
+elif [[ "$LINES" -eq 0 ]]; then
+  # 空转硬判：rc=0 但日志 0 行（低于 92/非零码、高于 0）
+  echo "[cb_run] 空转判定：rc=0 但日志 0 行" >&2
+  FINAL=96
 elif [[ "$LADDER_EXHAUSTED" == "1" ]]; then
   # 性价比阶梯全链耗尽（429 场景 CLI 自身仍返回 0，必须显式判失败）
   echo "[cb_run] 性价比阶梯全链耗尽: $LADDER_LEN 档" >&2
