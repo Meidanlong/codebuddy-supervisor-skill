@@ -461,6 +461,22 @@ assert_grep '仅限本技能仓库 master' "$SKILL_MD" "用例21 SKILL.md 含 pu
 assert_grep '收割即打卡' "$SKILL_MD" "用例21 纪律第10条原文仍在"
 assert_grep '派发即一行' "$SKILL_MD" "用例21 纪律第11条原文仍在"
 assert_grep '日度复盘' "$README_MD" "用例21 README.md 含日度复盘摘要"
+# 21b 手写区保护：空手写区写待办、非空重跑不被覆盖
+MANT="$TMP/mantest"; mkdir -p "$MANT"
+env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$DRROOT" /bin/bash "$DR" --date 2026-12-19 --out "$MANT" >/dev/null 2>&1
+assert_grep '待填写' "$MANT/review-2026-12-19.md" "用例21b 空手写区写入待办提示"
+python3 - "$MANT/review-2026-12-19.md" <<'PY'
+import sys,re
+p=sys.argv[1]; s=open(p).read()
+s=re.sub(r'(<!-- MANUAL:LOCAL -->).*?(<!-- /MANUAL:LOCAL -->)',r'\1\n- 问题: 测试本机 → 证据: 日志 → 改法: 改 → 怎么验: 验\n\2',s,flags=re.S)
+s=re.sub(r'(<!-- MANUAL:GENERAL -->).*?(<!-- /MANUAL:GENERAL -->)',r'\1\n- 问题: 测试通用 → 证据: 数字 → 改法: 改 → 怎么验: 验\n\2',s,flags=re.S)
+open(p,'w').write(s)
+PY
+b1="$(awk '/<!-- MANUAL:LOCAL -->/,/<!-- \/MANUAL:LOCAL -->/' "$MANT/review-2026-12-19.md" | md5 -q)"
+env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$DRROOT" /bin/bash "$DR" --date 2026-12-19 --out "$MANT" >/dev/null 2>&1
+b2="$(awk '/<!-- MANUAL:LOCAL -->/,/<!-- \/MANUAL:LOCAL -->/' "$MANT/review-2026-12-19.md" | md5 -q)"
+assert_eq "$b2" "$b1" "用例21b 非空手写区重跑 md5 不变"
+assert_nogrep '待填写' "$MANT/review-2026-12-19.md" "用例21b 非空手写区无待办提示"
 fi # /review
 
 # ===== 用例22~：cb_receipt.sh 回执脚本 =====

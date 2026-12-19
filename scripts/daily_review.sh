@@ -212,6 +212,8 @@ est_core() { # d1 d2
 
 mkdir -p "$REVIEW_DIR" 2>/dev/null || { printf '无法创建报告目录: %s\n' "$REVIEW_DIR" >&2; exit 1; }
 REPORT="$REVIEW_DIR/review-$DATE.md"
+OLD_REPORT="$TMP/old_report.md"
+if [[ -f "$REPORT" ]]; then cp "$REPORT" "$OLD_REPORT" 2>/dev/null; else : > "$OLD_REPORT"; fi
 
 read -r TIN TCACHE TBILL TOUT UROWS NA_IN NA_OUT NA_CACHE < <(usage_totals "$LO_MS" "$HI_MS")
 read -r BATCH_N ELAPSED_TOTAL < <(runs_summary "$DATE")
@@ -354,18 +356,44 @@ read -r PP_N PP_MED _ _ < <(est_core "$PREV_START" "$PREV_END")
   fi
 
   printf '\n## 本机优化\n'
-  if [[ "$exc_count" -gt 0 || "$NA_TOTAL" -gt 0 ]]; then
-    printf -- '- 问题: 当日 %s 条异常批次、%s 处字段缺失 → 证据: 本报告「异常与反思」+ usage 统计 → 改法: 本机侧核对 PATH/登录态/entry_*.info mtime 探测 → 怎么验: 次日异常与字段缺失数下降\n' "$exc_count" "$NA_TOTAL"
-  else
-    printf -- '- 无，原因: 当日无异常批次且字段无缺失，本机路径/登录态/目录布局无需优化\n'
-  fi
+  printf -- '<!-- MANUAL:LOCAL -->\n'
+  printf -- '- 待填写：问题 → 证据（日志文件名或数字）→ 改法 → 怎么验\n'
+  printf -- '<!-- /MANUAL:LOCAL -->\n'
   printf '\n## 通用优化\n'
-  if [[ "$ES_N" -eq 0 ]]; then
-    printf -- '- 问题: 预估样本不足（samples=0）→ 证据: estimates.tsv 当日无样本 → 改法: 派发时用 cb_receipt.sh --est/--type 打卡积累样本 → 怎么验: 次日 samples>0 且 est_hint 出 p50/p90\n'
-  else
-    printf -- '- 问题: 预估中位偏差 %s 分钟 → 证据: 本报告「预估准确率」→ 改法: 派发前按 est_hint.sh --type 建议取 est → 怎么验: 下周中位偏差下降\n' "$ES_MED"
-  fi
+  printf -- '<!-- MANUAL:GENERAL -->\n'
+  printf -- '- 待填写：问题 → 证据（日志文件名或数字）→ 改法 → 怎么验\n'
+  printf -- '<!-- /MANUAL:GENERAL -->\n'
 } > "$REPORT"
+
+# ---- 手写区保护：重跑时标记内已有内容原样保留，为空则保留上面的待办提示 ----
+# 与 <!-- AUTO:EST --> 同一套成对标记机制；先把旧报告备份，再逐段合并。
+OLD_REPORT="$TMP/old_report.md"
+merge_manual() { # old new start end -> 写回 new（逐字保留 old 标记段内容）
+  awk -v start="$3" -v end="$4" '
+    FNR == NR {
+      if ($0 == start) { inold=1; next }
+      if ($0 == end) { inold=0; next }
+      if (inold) old = old $0 "\n"
+      next
+    }
+    {
+      if ($0 == start) {
+        print
+        if (old ~ /[^[:space:]]/ && old !~ /待填写/) printf "%s", old
+        else print "- 待填写：问题 → 证据（日志文件名或数字）→ 改法 → 怎么验"
+        innew=1; next
+      }
+      if ($0 == end) { innew=0; print; next }
+      if (innew) next
+      print
+    }
+  ' "$1" "$2"
+}
+# 仅当旧报告有内容时才合并（空文件会让 awk 的 FNR==NR 判定失效、清空报告）
+if [[ -s "$OLD_REPORT" ]]; then
+  merge_manual "$OLD_REPORT" "$REPORT" '<!-- MANUAL:LOCAL -->' '<!-- /MANUAL:LOCAL -->' > "$TMP/m1.md" && mv "$TMP/m1.md" "$REPORT"
+  merge_manual "$OLD_REPORT" "$REPORT" '<!-- MANUAL:GENERAL -->' '<!-- /MANUAL:GENERAL -->' > "$TMP/m2.md" && mv "$TMP/m2.md" "$REPORT"
+fi
 
 printf 'REVIEW=%s\n' "$REPORT"
 printf 'LINES=%s\n' "$(wc -l < "$REPORT" | tr -d ' ')"
