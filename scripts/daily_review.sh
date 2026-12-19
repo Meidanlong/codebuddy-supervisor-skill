@@ -62,7 +62,10 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/cbreview.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 ALL="$TMP/usage.tsv"; : > "$ALL"
 
-# ---- 1. 抽取 jsonl usage → TSV(timestamp, session, model, in, out) ----
+# ---- 1. 抽取 jsonl usage → TSV(timestamp, session, model, in, out, cache) ----
+# 字段名以 ~/.codebuddy/projects/**/*.jsonl 的 message.usage 为准（实数据核对）:
+#   input_tokens / output_tokens / cache_read_input_tokens
+# 公式: 计费 = 摄入 - 缓存命中（缓存字段缺失按 0 计，即全额计费）。
 # jq 路径：结构化解析，字段缺失输出 n/a
 extract_jq() {
   local f="$1"
@@ -77,7 +80,10 @@ extract_jq() {
                (if $u.input_tokens   != null then ($u.input_tokens   | tostring)
                 elif $u.inputTokens  != null then ($u.inputTokens    | tostring) else "n/a" end),
                (if $u.output_tokens  != null then ($u.output_tokens  | tostring)
-                elif $u.outputTokens != null then ($u.outputTokens   | tostring) else "n/a" end)
+                elif $u.outputTokens != null then ($u.outputTokens   | tostring) else "n/a" end),
+               (if $u.cache_read_input_tokens != null then ($u.cache_read_input_tokens | tostring)
+                elif $u.cache_read_inputTokens != null then ($u.cache_read_inputTokens | tostring)
+                elif $u.cached_tokens != null then ($u.cached_tokens | tostring) else "n/a" end)
              ] | @tsv
         end
     end' "$f" 2>/dev/null
@@ -103,7 +109,8 @@ extract_awk() {
       if (model == "") model = "n/a"
       tin = jnum($0, "input_tokens"); if (tin == "") tin = jnum($0, "inputTokens"); if (tin == "") tin = "n/a"
       tout = jnum($0, "output_tokens"); if (tout == "") tout = jnum($0, "outputTokens"); if (tout == "") tout = "n/a"
-      print ts "\t" sess "\t" model "\t" tin "\t" tout
+      cache = jnum($0, "cache_read_input_tokens"); if (cache == "") cache = jnum($0, "cached_tokens"); if (cache == "") cache = "n/a"
+      print ts "\t" sess "\t" model "\t" tin "\t" tout "\t" cache
     }' "$1" 2>/dev/null
 }
 
@@ -118,23 +125,36 @@ else
 fi
 
 # ---- 聚合工具 ----
-usage_totals() { # lo hi -> "in out rows na_in na_out"
+# usage_totals -> "in cache billable out rows na_in na_out na_cache"
+# 计费 = 摄入 - 缓存命中（缓存字段缺失按 0 计，全额计费）；负数钳到 0。
+usage_totals() { # lo hi
   awk -F'\t' -v lo="$1" -v hi="$2" '
     $1 ~ /^[0-9]+$/ && $1+0 >= lo && $1+0 < hi {
       rows++
       if ($4 == "n/a") na_in++; else in_ += $4
       if ($5 == "n/a") na_out++; else out_ += $5
+      if ($6 == "n/a") na_cache++; else cache += $6
     }
-    END { printf "%d\t%d\t%d\t%d\t%d", in_, out_, rows, na_in+0, na_out+0 }' "$ALL"
+    END { b = in_ - cache; if (b < 0) b = 0;
+      printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d", in_, cache, b, out_, rows, na_in+0, na_out+0, na_cache+0 }' "$ALL"
 }
-usage_group() { # lo hi field(2=session,3=model) -> "key in out rows" 按 in 降序
+usage_group() { # lo hi field(2=session,3=model) -> "key in cache billable out rows" 按计费降序
   awk -F'\t' -v lo="$1" -v hi="$2" -v g="$3" '
     $1 ~ /^[0-9]+$/ && $1+0 >= lo && $1+0 < hi {
       k = $g; if (k == "") k = "n/a"
-      inn[k] += ($4 == "n/a" ? 0 : $4); outt[k] += ($5 == "n/a" ? 0 : $5); cnt[k]++
+      inn[k] += ($4 == "n/a" ? 0 : $4); outt[k] += ($5 == "n/a" ? 0 : $5); cache[k] += ($6 == "n/a" ? 0 : $6); cnt[k]++
     }
-    END { for (k in inn) printf "%s\t%d\t%d\t%d\n", k, inn[k], outt[k], cnt[k] }' "$ALL" \
-    | sort -t$'\t' -k2,2nr | head -15
+    END { for (k in inn) { b=inn[k]-cache[k]; if(b<0)b=0; printf "%s\t%d\t%d\t%d\t%d\t%d\n", k, inn[k], cache[k], b, outt[k], cnt[k] } }' "$ALL" \
+    | sort -t$'\t' -k4,4nr | head -15
+}
+# 耗时人话（与 cb_receipt.sh 一致）：≥1h→X小时Y分；≥1min→Y分；<1min→Z秒
+fmt_duration() {
+  local s="$1" h m sec
+  [[ "$s" =~ ^[0-9]+$ ]] || { printf 'n/a'; return; }
+  h=$((s / 3600)); m=$(((s % 3600) / 60)); sec=$((s % 60))
+  if [[ "$h" -gt 0 ]]; then
+    if [[ "$m" -gt 0 ]]; then printf '%s小时%s分' "$h" "$m"; else printf '%s小时' "$h"; fi
+  elif [[ "$m" -gt 0 ]]; then printf '%s分' "$m"; else printf '%s秒' "$sec"; fi
 }
 runs_summary() { # date -> "batches elapsed_total"
   local d="$1" dir="$RUNS_DIR/$1" n=0 total=0 f el
@@ -150,9 +170,9 @@ runs_summary() { # date -> "batches elapsed_total"
 mkdir -p "$REVIEW_DIR" 2>/dev/null || { printf '无法创建报告目录: %s\n' "$REVIEW_DIR" >&2; exit 1; }
 REPORT="$REVIEW_DIR/review-$DATE.md"
 
-read -r TIN TOUT UROWS NA_IN NA_OUT < <(usage_totals "$LO_MS" "$HI_MS")
+read -r TIN TCACHE TBILL TOUT UROWS NA_IN NA_OUT NA_CACHE < <(usage_totals "$LO_MS" "$HI_MS")
 read -r BATCH_N ELAPSED_TOTAL < <(runs_summary "$DATE")
-NA_TOTAL=$((NA_IN + NA_OUT))
+NA_TOTAL=$((NA_IN + NA_OUT + NA_CACHE))
 
 {
   printf '# CBS 日度复盘 %s\n' "$DATE"
@@ -161,31 +181,29 @@ NA_TOTAL=$((NA_IN + NA_OUT))
 
   printf '## 当日统计\n'
   printf -- '- 批次数: %s\n' "$BATCH_N"
-  if [[ -n "$ELAPSED_TOTAL" && "$ELAPSED_TOTAL" != "0" ]]; then
-    printf -- '- 总耗时: %ss（约 %s min）\n' "$ELAPSED_TOTAL" "$((ELAPSED_TOTAL / 60))"
-  else
-    printf -- '- 总耗时: n/a\n'
-  fi
-  printf -- '- token in/out: %s / %s\n' "$TIN" "$TOUT"
-  printf -- '- usage 记录数: %s（字段缺失 in=%s / out=%s）\n' "$UROWS" "$NA_IN" "$NA_OUT"
-  printf -- '- 按 session（in/out/批次）:\n'
-  usage_group "$LO_MS" "$HI_MS" 2 | while IFS=$'\t' read -r k i o c; do
-    printf -- '  - %s: %s / %s / %s\n' "$k" "$i" "$o" "$c"
+  printf -- '- 总耗时: %s\n' "$(fmt_duration "$ELAPSED_TOTAL")"
+  printf -- '- token 三列（摄入 / 缓存命中 / 计费）：%s / %s / %s\n' "$TIN" "$TCACHE" "$TBILL"
+  printf -- '  - 公式：计费 = 摄入 - 缓存命中（%s - %s = %s；输出 %s 全额计费、不缓存）\n' "$TIN" "$TCACHE" "$TBILL" "$TOUT"
+  printf -- '  - 口径：字段名以 jsonl message.usage 为准（input_tokens / output_tokens / cache_read_input_tokens）；缓存命中不计费，免费模型同此口径\n'
+  printf -- '- usage 记录数: %s（字段缺失 in=%s / out=%s / cache=%s）\n' "$UROWS" "$NA_IN" "$NA_OUT" "$NA_CACHE"
+  printf -- '- 按 session（摄入 / 缓存 / 计费 / out / 批次）:\n'
+  usage_group "$LO_MS" "$HI_MS" 2 | while IFS=$'\t' read -r k i ca b o c; do
+    printf -- '  - %s: %s / %s / %s / %s / %s\n' "$k" "$i" "$ca" "$b" "$o" "$c"
   done
-  printf -- '- 按 model（in/out/批次）:\n'
-  usage_group "$LO_MS" "$HI_MS" 3 | while IFS=$'\t' read -r k i o c; do
-    printf -- '  - %s: %s / %s / %s\n' "$k" "$i" "$o" "$c"
+  printf -- '- 按 model（摄入 / 缓存 / 计费 / out / 批次）:\n'
+  usage_group "$LO_MS" "$HI_MS" 3 | while IFS=$'\t' read -r k i ca b o c; do
+    printf -- '  - %s: %s / %s / %s / %s / %s\n' "$k" "$i" "$ca" "$b" "$o" "$c"
   done
 
-  printf -- '- 近 7 日趋势（批次 / 耗时 / token in+out）:\n'
+  printf -- '- 近 7 日趋势（批次 / 耗时 / 计费token）：\n'
   for i in 6 5 4 3 2 1 0; do
     d="$(shift_date "$DATE" "-$i")"
     [ -z "$d" ] && continue
     de="$(epoch_sec "$d")"; [ -z "$de" ] && continue
     l="$((de * 1000))"; h="$(( (de + 86400) * 1000 ))"
     read -r bn et < <(runs_summary "$d")
-    read -r ti to ur _ _ < <(usage_totals "$l" "$h")
-    printf -- '  - %s: %s 批 / %ss / %s+%s\n' "$d" "$bn" "$et" "$ti" "$to"
+    read -r ti tca tb to ur _ _ _ < <(usage_totals "$l" "$h")
+    printf -- '  - %s: %s 批 / %s / 计费 %s\n' "$d" "$bn" "$(fmt_duration "$et")" "$tb"
   done
 
   printf '\n## 异常与反思\n'
@@ -234,4 +252,4 @@ NA_TOTAL=$((NA_IN + NA_OUT))
 
 printf 'REVIEW=%s\n' "$REPORT"
 printf 'LINES=%s\n' "$(wc -l < "$REPORT" | tr -d ' ')"
-printf 'TOTAL_IN=%s TOTAL_OUT=%s BATCHES=%s\n' "$TIN" "$TOUT" "$BATCH_N"
+printf 'IN=%s CACHE=%s BILLABLE=%s OUT=%s BATCHES=%s\n' "$TIN" "$TCACHE" "$TBILL" "$TOUT" "$BATCH_N"

@@ -353,15 +353,16 @@ assert_file "$DREP" "用例21 报告按 review-<date>.md 命名落盘"
 assert_grep '## 本机优化' "$DREP" "用例21 报告含本机优化节"
 assert_grep '## 通用优化' "$DREP" "用例21 报告含通用优化节"
 assert_grep '批次数: 2' "$DREP" "用例21 报告含批次数"
-assert_grep '总耗时: 1100s' "$DREP" "用例21 报告含总耗时"
-assert_grep 'token in/out: 600 / 60' "$DREP" "用例21 token in/out 聚合（含 inputTokens 变体）"
+assert_grep '总耗时: 18分' "$DREP" "用例21 报告含总耗时(人话)"
+assert_grep 'token 三列（摄入 / 缓存命中 / 计费）：600 / 0 / 600' "$DREP" "用例21 token 三列聚合（含 inputTokens 变体）"
+assert_grep '计费 = 摄入 - 缓存命中' "$DREP" "用例21 报告含计费公式"
 assert_grep 'sess-a' "$DREP" "用例21 按 session 聚合"
 assert_grep 'm1' "$DREP" "用例21 按 model 聚合"
 assert_grep 'SUSPECT' "$DREP" "用例21 异常列表含 SUSPECT"
 assert_grep 'LADDER_EXHAUSTED' "$DREP" "用例21 异常列表含 LADDER_EXHAUSTED"
 assert_grep 'rc=3' "$DREP" "用例21 异常列表含 rc≠0"
 assert_grep '近 7 日趋势' "$DREP" "用例21 报告含近 7 日趋势"
-assert_grep '字段缺失 in=0 / out=1' "$DREP" "用例21 字段缺失记 n/a 统计"
+assert_grep '字段缺失 in=0 / out=1 / cache=3' "$DREP" "用例21 字段缺失记 n/a 统计"
 DR_LINES="$(wc -l < "$DREP" | tr -d ' ')"
 if [[ "$DR_LINES" -le 120 ]]; then ok "用例21 报告 ≤120 行"; else bad "用例21 报告 ≤120 行" "实际行数 ${DR_LINES}"; fi
 
@@ -372,14 +373,14 @@ assert_grep 'n/a，未估算补数' "$DREP" "用例21 字段缺失记 n/a 不估
 "${DREnv[@]}" CB_REVIEW_JQ="$TMP/no-such-jq" CB_REVIEW_DIR="$DRROOT/reviews-fallback" /bin/bash "$DR" --date 2026-12-19 > "$TMP/drj.out" 2>"$TMP/drj.err"; rc=$?
 assert_eq "$rc" "0" "用例21 jq 缺失降级退出码 0"
 assert_grep '解析: awk-fallback' "$DRROOT/reviews-fallback/review-2026-12-19.md" "用例21 降级路径标记"
-assert_grep 'token in/out: 600 / 60' "$DRROOT/reviews-fallback/review-2026-12-19.md" "用例21 降级后 token 与 jq 路径一致"
+assert_grep 'token 三列（摄入 / 缓存命中 / 计费）：600 / 0 / 600' "$DRROOT/reviews-fallback/review-2026-12-19.md" "用例21 降级后 token 与 jq 路径一致"
 
 # 21d 空日期：无 runs 无 jsonl，报告仍生成、全 n/a 或 0、不崩
 "${DREnv[@]}" /bin/bash "$DR" --date 2099-01-01 > "$TMP/dre.out" 2>"$TMP/dre.err"; rc=$?
 assert_eq "$rc" "0" "用例21 空日期退出码 0"
 assert_file "$DRREV/review-2099-01-01.md" "用例21 空日期仍生成报告"
 assert_grep '批次数: 0' "$DRREV/review-2099-01-01.md" "用例21 空日期批次数 0"
-assert_grep 'token in/out: 0 / 0' "$DRREV/review-2099-01-01.md" "用例21 空日期 token 0 非编造"
+assert_grep 'token 三列（摄入 / 缓存命中 / 计费）：0 / 0 / 0' "$DRREV/review-2099-01-01.md" "用例21 空日期 token 0 非编造"
 
 # 21e 文档口径：沟通三拍 / 日度复盘 / 分类判据 / push 边界 / 10-11 原文仍在
 assert_grep '沟通三拍' "$SKILL_MD" "用例21 SKILL.md 含沟通三拍小节"
@@ -389,6 +390,45 @@ assert_grep '仅限本技能仓库 master' "$SKILL_MD" "用例21 SKILL.md 含 pu
 assert_grep '收割即打卡' "$SKILL_MD" "用例21 纪律第10条原文仍在"
 assert_grep '派发即一行' "$SKILL_MD" "用例21 纪律第11条原文仍在"
 assert_grep '日度复盘' "$README_MD" "用例21 README.md 含日度复盘摘要"
+
+# ===== 用例22~：cb_receipt.sh 回执脚本 =====
+CR="$ROOT/scripts/cb_receipt.sh"
+assert_file "$CR" "用例22 cb_receipt.sh 存在"
+# 22a 耗时格式化边界
+assert_eq "$(/bin/bash "$CR" --secs 59)"   "59秒"      "用例22 59s→59秒"
+assert_eq "$(/bin/bash "$CR" --secs 60)"   "1分"       "用例22 60s→1分"
+assert_eq "$(/bin/bash "$CR" --secs 3600)" "1小时"     "用例22 3600s→1小时"
+assert_eq "$(/bin/bash "$CR" --secs 21366)" "5小时56分" "用例22 21366s→5小时56分"
+assert_eq "$(/bin/bash "$CR" --secs 21366 --precise)" "5h 56m 6s" "用例22 --precise 21366→5h 56m 6s"
+assert_eq "$(/bin/bash "$CR" --secs 7260)"  "2小时1分"  "用例22 7260s→2小时1分"
+# 22b 真实 runlog 单行回执（取一条带 .done 的）
+CRLOG="$(find "$HOME/.codebuddy/runs/2026-12-19" -name '*.log' -type f 2>/dev/null | head -1)"
+if [[ -n "$CRLOG" && -f "${CRLOG}.done" ]]; then
+  crline="$(/bin/bash "$CR" "$CRLOG" --batch "测试批" --result 失败 --artifact "n/a" --note "样例")"
+  if [[ "$(printf '%s\n' "$crline" | wc -l | tr -d ' ')" == "1" ]]; then ok "用例22 回执单行"; else bad "用例22 回执单行" "多行"; fi
+  assert_grep '^回执｜测试批｜结果: 失败｜耗时: .*｜计费token: in=[0-9][0-9]* out=[0-9][0-9]*｜产物: n/a｜样例$' <(printf '%s\n' "$crline") "用例22 回执格式(含计费token)"
+else
+  ok "用例22 真实 runlog 回执（本机无 12-19 runlog，跳过）"
+fi
+# 22c cache 字段缺失降级：构造 fixture（无 cache_read_input_tokens）→ 全额计费
+CRROOT="$TMP/creceipt"; CPROJ="$CRROOT/projects/proj"; CRRUN="$CRROOT/runs/2026-12-19"
+mkdir -p "$CPROJ" "$CRRUN"
+CTS=$(( $(date -j -f '%Y-%m-%d %H:%M:%S' '2026-12-19 03:00:00' +%s 2>/dev/null || date -d '2026-12-19 03:00:00' +%s) * 1000 ))
+printf '%s\n' "{\"timestamp\":$CTS,\"sessionId\":\"sess-x\",\"providerData\":{\"requestModelId\":\"m1\"},\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}}" > "$CPROJ/s.jsonl"
+printf 'rc=0 elapsed=90s lines=3\n' > "$CRRUN/030000-sess-x-111.log.done"; : > "$CRRUN/030000-sess-x-111.log"
+CRENV=(env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$CRROOT" CB_RECEIPT_JQ=jq)
+crline="$("${CRENV[@]}" /bin/bash "$CR" "$CRRUN/030000-sess-x-111.log" --batch B --result 通过 --artifact c1 --note n 2>/dev/null)"
+assert_grep '计费token: in=100 out=20' <(printf '%s\n' "$crline") "用例22 cache 字段缺失→全额计费(降级)"
+# 22d jq 缺失降级：同一 fixture，结果一致
+crline2="$(env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$CRROOT" CB_RECEIPT_JQ="$TMP/no-jq" /bin/bash "$CR" "$CRRUN/030000-sess-x-111.log" --batch B --result 通过 --artifact c1 --note n 2>/dev/null)"
+assert_eq "$crline2" "$crline" "用例22 jq 缺失降级与 jq 路径一致"
+# 22e 文档三拍新格式断言 + 旧 session 式样清除
+assert_grep '计费token' "$SKILL_MD" "用例22 SKILL.md 含计费token 口径"
+assert_grep 'model=<id> rate=' "$SKILL_MD" "用例22 SKILL.md 含 model=rate 派发格式"
+assert_grep '禁止人工心算\|禁止心算' "$SKILL_MD" "用例22 SKILL.md 注明禁止心算"
+assert_nogrep '派 CB｜<批名>｜<session>' "$SKILL_MD" "用例22 SKILL.md 无旧 session 派发式样"
+assert_nogrep 'pass|fail|blocked' "$SKILL_MD" "用例22 SKILL.md 无旧 pass/fail/blocked 回执式样"
+assert_grep 'cache_read_input_tokens' "$DR" "用例22 daily_review.sh 用真实 cache 字段名"
 
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
 if [[ "$FAIL" -gt 0 ]]; then
