@@ -696,6 +696,14 @@ CodeBuddy 报回的环境类问题（缺依赖、路径错、命令拼错、网�
   - **push master 授权边界（收紧）**：用户已长期授权，**仅限本技能仓库 master**。仅当 ①该项分类为通用优化 ②`bash tests/run.sh` 全绿 ③只推本仓库 master 三条**同时满足**才可自动 push；任一不满足必须回来问用户。本机优化一律不 push。
 - **cron 接入**：实际触发任务是豆包侧的「每日对话复盘」（每日凌晨 00:30，绑定本机 MeicBook-2019），CBS 复盘已作为**第四节**并入其中；不再单独建 CBS cron。豆包侧用 `doubao-cron-scheduler` 维护该任务（先查重，避免重复建 cron）；我本轮只交付脚本 + 文档，不建 cron。**改触发时间或把 CBS 复盘拆成独立任务前先问用户**。触发后豆包动作序列（5 步）：① 跑 `scripts/daily_review.sh --date <前一日>` → ② 读报告统计与「异常与反思」 → ③ 按上面判据把每条优化项分类 → ④ 通用项走「通用优化闭环」、本机项就地记录不 push → ⑤ 回执一行（报告路径 + 通用项/本机项各几条）。
 
+## 本机定时器（CBS 独立日度复盘）
+
+- **不用豆包 cron**：豆包侧新建 cron 任务无法绑定本机设备（实测不触发），故 CBS 独立复盘走本机 launchd。
+- **安装与触发**：plist `~/Library/LaunchAgents/com.meidanlong.cbs-nightly.plist`，每日 **01:00** 触发 `scripts/cbs_nightly.sh`；日志 `~/Library/Logs/cbs-nightly.log`（错误 `~/Library/Logs/cbs-nightly.err.log`）。查状态：`launchctl print gui/$(id -u)/com.meidanlong.cbs-nightly`。
+- **手动补跑**：`bash scripts/cbs_nightly.sh --date YYYY-MM-DD`；该日已跑过会打 `SKIP`（幂等锁 `~/.codebuddy/reviews/.nightly-<date>.lock`）。
+- **睡眠语义**：Mac 合盖/睡眠错过 01:00 时，launchd 在唤醒后补跑一次（已跑过则跳过）。
+- **与「每日对话复盘」的边界**：两个任务互不引用、各自独立完整；CBS 走本机 launchd，每日对话复盘走豆包云端 00:30。
+
 ### 项目侧 changelog（跨批次记忆的载体）
 
 比起维护一份"当前状态台账"（每次改动都要重写，必然漂），**只追加的 changelog 更可靠**：历史行永不改写，就不会出现"台账写的是旧状态"。
