@@ -1,11 +1,64 @@
 #!/bin/bash
-# cb_run.sh 回归测试（bash 3.2）。用法: /bin/bash tests/run.sh
+# cb_run.sh 回归测试（bash 3.2）。用法:
+#   /bin/bash tests/run.sh                 # --full 全量（默认）
+#   /bin/bash tests/run.sh --full          # 全量
+#   /bin/bash tests/run.sh --changed [base] # 只跑受影响组（base 默认 master）
+# 分组映射：doc / receipt / review / estimate / picker / runner（runner 一律触发 --full）。
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CB_RUN="$ROOT/scripts/cb_run.sh"
 STUB_DIR="$ROOT/tests/stub"
 BASIC_PATH="$STUB_DIR:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+# 跨组共享的文件路径（提到公共区，确保单组运行也能解析）
+SKILL_MD="$ROOT/SKILL.md"; README_MD="$ROOT/README.md"; LESSONS_MD="$ROOT/references/lessons-learned.md"
+MODELS_MD="$ROOT/references/models.md"; DR="$ROOT/scripts/daily_review.sh"; CR="$ROOT/scripts/cb_receipt.sh"
+EH="$ROOT/scripts/est_hint.sh"; ESTDOC="$ROOT/references/estimates.md"
+
+# ---- 模式与分组 ----
+# --changed 默认比较 HEAD（工作区/暂存未提交改动）；可显式传 base（如 master）比较分支差异。
+MODE="--full"; BASE="HEAD"
+if [[ "${1:-}" == "--changed" ]]; then MODE="--changed"; BASE="${2:-HEAD}"
+elif [[ "${1:-}" == "--full" ]]; then MODE="--full"; fi
+
+# 文件路径 → 组
+file_group() {
+  case "$1" in
+    SKILL.md|README.md|references/*.md) printf 'doc' ;;
+    scripts/cb_receipt.sh) printf 'receipt' ;;
+    scripts/daily_review.sh) printf 'review' ;;
+    scripts/est_hint.sh|references/estimates.md) printf 'estimate' ;;
+    scripts/pick_model.sh|references/models.md) printf 'picker' ;;
+    scripts/cb_run.sh|tests/run.sh) printf 'runner' ;;
+    *) printf 'UNKNOWN' ;;
+  esac
+}
+SEL_GROUPS=""
+RUN_FULL=0
+if [[ "$MODE" == "--changed" ]]; then
+  CHANGED="$( { git -C "$ROOT" diff --name-only "$BASE" 2>/dev/null; git -C "$ROOT" diff --name-only --cached "$BASE" 2>/dev/null; git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null; } | sort -u )"
+  if [[ -z "$CHANGED" ]]; then
+    RUN_FULL=1; SEL_GROUPS="full"
+  else
+    gs=""
+    while IFS= read -r f; do
+      [[ -z "$f" ]] && continue
+      g="$(file_group "$f")"
+      if [[ "$g" == "UNKNOWN" || "$g" == "runner" ]]; then RUN_FULL=1; fi
+      gs="$gs $g"
+    done <<< "$CHANGED"
+    # 跨组取并集，按固定顺序输出
+    for g in doc receipt review estimate picker runner; do
+      if [[ " $gs " == *" $g "* ]]; then SEL_GROUPS="${SEL_GROUPS:+$SEL_GROUPS,}$g"; fi
+    done
+    [[ -z "$SEL_GROUPS" ]] && { SEL_GROUPS="full"; RUN_FULL=1; }
+  fi
+else
+  SEL_GROUPS="full"; RUN_FULL=1
+fi
+_run() { # 当前组是否启用
+  [[ "$RUN_FULL" == "1" || ",$SEL_GROUPS," == *",$1,"* ]]
+}
 
 TMP="$(mktemp -d /tmp/cb_run_tests.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
@@ -49,8 +102,11 @@ perm_check() {
 }
 
 echo "===== cb_run.sh 回归测试 ====="
+echo "MODE=$MODE GROUPS=$SEL_GROUPS"
 
 # 用例1：默认落盘 + stdout 全量 + 600/700 + .done
+if _run runner; then
+
 h="$TMP/c1"; out="$TMP/c1.out"; err="$TMP/c1.err"
 cb "$h" -- --exec "默认落盘任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例1 退出码"
@@ -207,8 +263,10 @@ h="$TMP/c10c"; out="$TMP/c10c.out"; err="$TMP/c10c.err"
 cb "$h" STUB_ECHO_ARGS=1 -- --exec "无FORK任务" --session-id no-fork >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例10c 无 CB_FORK 退出码"
 assert_nogrep '[-]-fork-session' "$out" "用例10c 未设 CB_FORK 不加 --fork-session"
+fi # /runner 核心
 
 # 用例11：文档口径回归（派发拓扑 / 一卡一件事 / 探针卡 / 断言表验收 已固化进文档）
+if _run doc; then
 SKILL_MD="$ROOT/SKILL.md"; README_MD="$ROOT/README.md"; LESSONS_MD="$ROOT/references/lessons-learned.md"
 assert_grep '## 派发拓扑' "$SKILL_MD" "用例11 SKILL.md 含派发拓扑章节"
 assert_grep '一卡一件事' "$SKILL_MD" "用例11 SKILL.md 含一卡一件事"
@@ -222,9 +280,14 @@ assert_grep '派发拓扑与验收口径同步进 CBS' "$LESSONS_MD" "用例11 l
 
 # ===== 用例12~22：性价比阶梯（动态选型 / --list / 逐级降级 / SUSPECT / 文档一致性）=====
 # 阶梯测试夹具：两档模型（x0.00 默认 + x0.08），供 --list 与逐级降级用例共用
+# （移到公共区，picker / runner 组都要用）
 LADDER_STORE="$TMP/ladder_store"; mkdir -p "$LADDER_STORE"
 printf '%s\n' '{"data":{"models":[{"id":"cheap-free","credits":"x0.00 credits","isDefault":true,"maxInputTokens":200,"supportsToolCall":true},{"id":"mid-tier","credits":"x0.08 credits","maxInputTokens":100,"supportsToolCall":true}]}}' > "$LADDER_STORE/entry_test.info"
 
+fi # /doc
+
+# picker 组：动态选型 / --list / 无缓存（pick_model.sh 行为）
+if _run picker; then
 h="$TMP/c12"; out="$TMP/c12.out"; err="$TMP/c12.err"
 cb "$h" -- --exec "首行模型打屏任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例12 首行模型退出码"
@@ -252,7 +315,10 @@ resolved="$(env -i HOME="$h" PATH="$BASIC_PATH" CB_LOCAL_STORAGE_DIR="$store" CB
 assert_eq "$resolved" "cheap-free rate=x0.00" "用例14 无缓存、每次实时解析"
 [[ ! -d "$cmodel" ]] && ok "用例14 运行后不产生缓存目录(CB_MODEL_CACHE_DIR)" || bad "用例14 运行后不产生缓存目录" "目录 $cmodel 存在"
 [[ ! -d "$ROOT/.cache" ]] && ok "用例14 运行后不产生仓库 .cache 目录" || bad "用例14 运行后不产生仓库 .cache 目录" "$ROOT/.cache 存在"
+fi # /picker
 
+# runner 组（续）：限流降级 / 全链耗尽 / SUSPECT（cb_run.sh 行为）
+if _run runner; then
 # 用例15：限流文案触发 RETRY=1 backoff 与同档重试（测试用 CB_BACKOFF_SECS=0 免等待）
 h="$TMP/c15"; out="$TMP/c15.out"; err="$TMP/c15.err"
 cb "$h" CB_MODEL= CB_LOCAL_STORAGE_DIR="$LADDER_STORE" CB_MODEL_CACHE_DIR="$h/cache" \
@@ -302,7 +368,10 @@ h="$TMP/c19b"; out="$TMP/c19b.out"; err="$TMP/c19b.err"
 cb "$h" STUB_LONG_OUTPUT=1 -- --exec "长产出任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例19b 长产出退出码 0"
 assert_nogrep 'SUSPECT=no-output' "$out" "用例19b 长产出不命中 SUSPECT"
+fi # /runner（续）
 
+# doc 组（续）：文档口径一致性
+if _run doc; then
 # 用例20：文档口径一致性 grep 断言（三处阶梯口径一致、无写死 glm 兜底、无历史/缓存残留）
 MODELS_MD="$ROOT/references/models.md"
 for f in "$SKILL_MD" "$README_MD" "$MODELS_MD" "$LESSONS_MD"; do
@@ -327,8 +396,10 @@ assert_grep '退出码 96' "$SKILL_MD" "用例20 SKILL.md 含退出码 96"
 assert_grep 'SUSPECT=1' "$SKILL_MD" "用例20 SKILL.md 含 SUSPECT=1 复核口径"
 assert_grep 'model=' "$CB_RUN" "用例20 cb_run.sh 有 model=/rate= 打屏实现"
 assert_nogrep 'glm-5.3-flash' "$CB_RUN" "用例20 cb_run.sh 无写死 glm 兜底"
+fi # /doc（续）
 
 # ===== 用例21~：日度复盘 daily_review.sh =====
+if _run review; then
 DR="$ROOT/scripts/daily_review.sh"
 assert_file "$DR" "用例21 daily_review.sh 存在"
 # 构造隔离数据：runs/<date>/*.log.done + projects/<proj>/s.jsonl
@@ -390,8 +461,10 @@ assert_grep '仅限本技能仓库 master' "$SKILL_MD" "用例21 SKILL.md 含 pu
 assert_grep '收割即打卡' "$SKILL_MD" "用例21 纪律第10条原文仍在"
 assert_grep '派发即一行' "$SKILL_MD" "用例21 纪律第11条原文仍在"
 assert_grep '日度复盘' "$README_MD" "用例21 README.md 含日度复盘摘要"
+fi # /review
 
 # ===== 用例22~：cb_receipt.sh 回执脚本 =====
+if _run receipt; then
 CR="$ROOT/scripts/cb_receipt.sh"
 assert_file "$CR" "用例22 cb_receipt.sh 存在"
 # 22a 耗时格式化边界
@@ -429,8 +502,10 @@ assert_grep '禁止人工心算\|禁止心算' "$SKILL_MD" "用例22 SKILL.md �
 assert_nogrep '派 CB｜<批名>｜<session>' "$SKILL_MD" "用例22 SKILL.md 无旧 session 派发式样"
 assert_nogrep 'pass|fail|blocked' "$SKILL_MD" "用例22 SKILL.md 无旧 pass/fail/blocked 回执式样"
 assert_grep 'cache_read_input_tokens' "$DR" "用例22 daily_review.sh 用真实 cache 字段名"
+fi # /receipt
 
 # ===== 用例23~：预估准确率闭环 + token 效率 + 优化回访 =====
+if _run estimate; then
 EH="$ROOT/scripts/est_hint.sh"
 assert_file "$EH" "用例23 est_hint.sh 存在"
 # 23a 样本 0：默认基线 + samples=0
@@ -481,7 +556,9 @@ assert_grep 'token 效率' "$SKILL_MD" "用例23 SKILL.md 含 token 效率条款
 assert_grep 'Router 侧' "$SKILL_MD" "用例23 SKILL.md 含 Router 侧代理条款"
 assert_grep '昨日优化回访' "$SKILL_MD" "用例23 SKILL.md 含昨日优化回访条款"
 assert_grep '目标函数' "$SKILL_MD" "用例23 SKILL.md 含目标函数判据"
+fi # /estimate
 
+echo "GROUPS=$SEL_GROUPS PASS=$PASS FAIL=$FAIL"
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
 if [[ "$FAIL" -gt 0 ]]; then
   printf '失败用例: %s\n' "${FAILED_CASES[*]}"
