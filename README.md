@@ -31,7 +31,7 @@
 
 **每个任务开始，必须先解析本机账号模型目录**（`~/.codebuddy/local_storage/entry_*.info`），取倍率最低一档（`x0.00` 免费优先）并按**倍率升序**建立候选链（同倍率按 `isDefault` → 上下文窗口大 → 支持工具调用排序）。始终用**当前可用的最便宜档**；该档限流 / 被关闭 / 不可用时，自动沿链**逐级降级**到第二、第三……档。**禁止写死任何模型名作为兜底档**。派发首行打屏 `model=<id> rate=<x0.00> rank=1 ladder=<链长度>`（无倍率写 `rate=?`）。
 
-- 同一任务内多批次复用同一次解析结果（`CB_MODEL_ID` / `CB_RATE`），**不允许按天缓存跨任务复用**（隔天缓存不得命中）。
+- 每次任务开始实时解析一次，同一任务内多批次复用解析结果（`CB_MODEL_ID` / `CB_RATE`）；不做跨任务缓存。
 - 撞限流顺序：退避 30s 同档重试一次（`RETRY=1 backoff=30s`）→ 仍限流沿阶梯换下一档（`FALLBACK=<下一档id> rate=<x.xx> rank=<k> reason=ratelimit`）→ 逐级推进直到成功或全链耗尽（`LADDER_EXHAUSTED=<n>`，退出码 96）。不可用（`400 not allowed` / 模型不存在 / 被关闭）不退避，直接换下一档（`reason=unavailable`）。
 - `--verdict` 第二行追加 `MODEL=<最终档> LADDER=<尝试档数>`，第三行为 `FALLBACK=<none|ratelimit|unavailable> rank=<k>`。
 - 免费档并发上限 2，降级到非免费档可到 4；**账号级限流，并发越高越早打满**。
@@ -57,12 +57,15 @@
 | `--session-id <名>` | 复用业务方向 session（见 SKILL.md「Session 管理」）。 |
 | `--log-file <路径>` | 自定义日志路径；默认 `~/.codebuddy/runs/<YYYY-MM-DD>/<HHMMSS>-<session\|nosession>.log`。 |
 | `--extract <标记>` | 抽取模式：stdout 只输出最后一个 `=== <标记> BEGIN ===` … `=== <标记> END ===` 完整块 + 2 行元信息（rc/elapsed/lines、log 路径）；未闭合尾块忽略。 |
-| `--report` | 等价于 `--extract "CB REPORT"`；与 `--extract` 互斥。 |
+| `--report` | 等价于 `--extract "CB REPORT"`；与 `--extract` 互斥。超 40 行截断为前 40 行 + 1 行标注；缺块不判 93，退化为日志尾 40 行 + 提示行。 |
+| `--verdict` | 判决输出：首行 `model= rate= rank= ladder=`，次行 `RC= ELAPSED= TURNS= FILES= MODEL= LADDER=`，第三行 `FALLBACK= rank=`；与 `--extract/--report` 互斥。 |
 | `--timeout <秒>` | 超时杀进程组（优先 setsid，缺失走 python3 `os.setsid`，都不可用则降级并 WARN），退出码 92。 |
 | `--prompt-file <文件>` | 从文件读任务描述（支持中文多行），与位置任务描述互斥。 |
 | `CB_FORK=1`（环境变量） | 与 `--session-id` 同用时追加 `--resume --fork-session`：从该 session 分叉一个新 session 继续跑，原 session 不被污染；适合「前序探索重、后续多路互斥写」。两个 flag 均已确认 CLI 支持。 |
+| `CB_TOOLS`（环境变量） | 默认注入 `--tools "Read,Write,Edit,Grep,Glob,Bash"`（省轮次）；`CB_TOOLS=default` 不加该参数，其他值原样透传。 |
+| `CB_MODEL_ID`/`CB_RATE`（环境变量） | 同一任务多批次复用首行解析结果（不跨任务缓存）。 |
 
-退出码（优先级 **92 > CB 非零码 > 黑名单 3 > 缺块 93 > 0**）：`0` 正常；`2` 参数错误；`3` 黑名单命中；`92` 超时；`93` 显式抽取且 CB 退出码 0 但缺闭合块（`--report` 缺块不判 93，退化为日志尾 40 行）；其余非零码原样透传 CB。`--exec` 注入的 8 行 CB REPORT 约定仅提示，不带 `--extract/--report` 时缺块不判失败。完成后原子写 `<日志>.done`，供外部阻塞等待/判定、替代轮询 stdout。
+退出码（优先级 **92 > CB 非零码 > 96 > 黑名单 3 > 缺块 93 > 0**）：`0` 正常；`2` 参数错误；`3` 黑名单命中；`92` 超时；`96` 性价比阶梯全链耗尽（打屏 `LADDER_EXHAUSTED=<n>`）；`93` 显式抽取且 CB 退出码 0 但缺闭合块（`--report` 缺块不判 93，退化为日志尾 40 行）；其余非零码原样透传 CB。`--exec` 注入的 8 行 CB REPORT 约定仅提示，不带 `--extract/--report` 时缺块不判失败。完成后原子写 `<日志>.done`，供外部阻塞等待/判定、替代轮询 stdout。
 
 **等待口径（防空等）**：`.done` 永远写在**真实运行日志旁**（`~/.codebuddy/runs/.../<日志>.done`，路径从 `cb_run.sh` stderr 首行的 `log=...` 解析）；`/tmp` 下重定向 stdout 的文件旁**没有** `.done`，盯它只会空等（2026-12 实测空等 7 分钟的根因）。优先一次阻塞：`until [ -f "<runlog>.done" ]; do sleep 20; done`。
 
@@ -92,7 +95,7 @@ doubao-supervises-codebuddy/
 ├── README.md             # 本文件
 ├── scripts/
 │   ├── cb_run.sh         # 调用 CodeBuddy CLI 的封装脚本（动态选型 + 落盘/抽取/超时/CB_FORK 分叉）
-│   ├── pick_model.sh     # 动态选型：每次任务开始取最低倍率档（不读隔日缓存，当日记录只写不读）
+│   ├── pick_model.sh     # 性价比阶梯：每次任务开始实时解析、按倍率升序建候选链（无缓存）
 │   └── fetch_pricing.sh  # 抓取官方定价页、抽取价格关键词
 ├── tests/
 │   ├── run.sh            # 回归测试（10 组用例，隔离环境）

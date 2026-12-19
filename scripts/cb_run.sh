@@ -55,7 +55,7 @@
 #   model = 性价比阶梯：每次任务开始解析 ~/.codebuddy/local_storage/entry_*.info，
 #           按倍率升序（同倍率 isDefault → 上下文大 → 支持工具调用）建候选链；始终用
 #           当前可用的最便宜档，限流/不可用则沿链逐级降级，不写死任何兜底模型名。
-#           不读隔日缓存（.cache/model 只写当日记录）；多批次复用传 CB_MODEL_ID/CB_RATE。
+#           无缓存，每次任务开始实时解析；多批次复用传 CB_MODEL_ID/CB_RATE。
 #           显式指定：CB_MODEL 环境变量 / 位置参数第 3 个（用户点名优先，glm 仅此情形才会用）。
 #   限流：RETRY=1 backoff=30s 同模型重试一次 → 仍限流换下一档（FALLBACK=... reason=ratelimit）；
 #   不可用（400 not allowed / 模型不存在/被关闭）：不退避，直接换下一档 reason=unavailable；
@@ -331,7 +331,7 @@ fi
 mkdir -p "$CWD"
 cd "$CWD" || { echo "无法进入目录: $CWD" >&2; exit 2; }
 
-# ---- 性价比阶梯：按倍率升序建候选链，始终用当前可用的最便宜档；不读隔日缓存 ----
+# ---- 性价比阶梯：每次任务开始实时解析、按倍率升序建候选链，始终用当前可用的最便宜档（无缓存）----
 MODEL_SOURCE="explicit"
 RATE="?"
 # 候选链：用户显式 CB_MODEL（或同任务复用的 CB_MODEL_ID）排在首位，其余按 --list 升序补齐

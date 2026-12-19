@@ -323,7 +323,7 @@ export PATH=~/.nvm/versions/node/v22.22.0/bin:$PATH; codebuddy -p --output-forma
 
 ## 本机认证：从 WorkBuddy 派生的进程读不出钥匙串凭证，改走 API Key 通道（2026-10-27，cb-supervisor）
 
-> ⚠️ **本条结论已于 2026-12-14 被推翻**：新版 CLI 走钥匙串登录态，注入 `CODEBUDDY_API_KEY` 反而会 401 强制登出、拦住派发。现行做法见文末「平台门禁取代 API Key 通道：认证改回登录态」。以下保留作为排查历史。
+> ⚠️ 现行做法见文末「平台门禁取代 API Key 通道：认证改回登录态」；本节记录旧通道的排查特征，不要按此配置（注入 `CODEBUDDY_API_KEY` 会 401 强制登出、拦住派发）。
 
 **现象**：`codebuddy -p` 在 WorkBuddy 的 Bash 里返回 `Authentication required. Please use /login command to sign in`，而同一条命令贴进 Terminal 立刻正常返回。还伴随「间歇成功」——某段时间连通过 3 次，之后全挂，极易误判成环境变量或限流。
 
@@ -365,7 +365,7 @@ codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions \
 
 **验收口径**：`cb_run.sh` 的诊断行应同时满足 `auth=api-key`、`node=.../.nvm/versions/node/v22.22.0/bin/node`、`port=<非空>`。已实测通过：纯对话、真实文件写入（`CB_RUN_OK` 9 字节，`--dangerously-skip-permissions` 未被静默拦截）、连跑 3 次无失败、`--session-id` 上下文正确带过来、端口自动避让。
 
-**上游旧结论的修正**：曾记录「`cb_run.sh` 对长指令 prompt 会让 hy3 返回空」。本机 codebuddy v2.170.0 实测 `--plan` / `--exec` 带长 INSTRUCTION 均正常返回，未复现；若再遇到返回空，再退回原生 `codebuddy -p`（同样保留上面三项前置）。
+**现行结论**：长指令 prompt 可正常返回（`--plan` / `--exec` 均实测），返回空时退回原生 `codebuddy -p` 并保留上面三项前置。
 
 
 ## 平台门禁取代 API Key 通道：认证改回登录态（2026-12-14，cb-supervisor）
@@ -390,7 +390,7 @@ codebuddy -p --port 49211 --output-format text --dangerously-skip-permissions \
 
 **关键副作用**：`.env.local` 里的 `CODEBUDDY_API_KEY` **必须注释掉**。留着会走 api-key 通道，把刚登录好的平台态顶掉，反而 block。`cb_run.sh` 已改为"未加载 Key 属正常"，`.env.local` 备份为 `.env.local.bak.<日期>`。
 
-**同期发现的模型变更**：`hy3` 已对企业账号停用，调用直接 `400 model [hy3] is not allowed for user type [enterprise_user]`。默认档**改为动态选型**（`scripts/pick_model.sh`：从 `entry_*.info` 取倍率最低的一档，同档按 isDefault → 上下文大 → 支持工具排序，按天缓存到 `.cache/model`），不再在脚本或文档里写死模型名——写死就会重演 `hy3` 这种突然 400。取不到模型表时脚本退出码 1、不输出，`cb_run.sh` 省略 `--model` 交 CLI 默认。实测：`hy4flash-free` x0.00（当前命中档）、`hy4std` x0.29、`glm-5.3-flash` x0.08 均可用。倍率取自本机 `entry_*.info` 实时缓存。另注意：`entry_*.info` 有几十份且**最新那份不一定含模型表**，必须按 mtime 从新到旧逐个探测，不能只读最新一份。
+**模型档位技术事实**：`hy3` 对企业账号直接 `400 model [hy3] is not allowed for user type [enterprise_user]`，写死模型名就会踩这种突然 400。现行口径是每次任务开始实时解析 `~/.codebuddy/local_storage/entry_*.info`，按倍率升序建性价比阶梯（`scripts/pick_model.sh --list`），同倍率按 isDefault → 上下文大 → 支持工具调用排序；限流/不可用沿链逐级降级，不写死兜底档。取不到模型表时脚本退出码 1、不输出，`cb_run.sh` 省略 `--model` 交 CLI 默认。`entry_*.info` 有几十份且**最新那份不一定含模型表**，必须按 mtime 从新到旧逐个探测，不能只读最新一份。
 
 ## cb-supervisor v2 改造实测：工具白名单、并发与判决输出（2026-12-16，cb-supervisor）
 

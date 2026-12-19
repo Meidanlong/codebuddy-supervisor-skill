@@ -245,12 +245,13 @@ assert_eq "$(head -1 "$out")" "cheap-free rate=x0.00" "用例13b --list 第一�
 assert_eq "$(sed -n '2p' "$out")" "mid-tier rate=x0.08" "用例13b --list 第二档按倍率升序"
 assert_eq "$(wc -l < "$out" | tr -d ' ')" "2" "用例13b --list 行数=候选链长度"
 
-# 用例14：隔日缓存不命中（缓存存在昨日记录，仍必须重新解析出真实最低档）
-h="$TMP/c14"; store="$h/store"; cmodel="$h/cache"; mkdir -p "$store" "$cmodel"
+# 用例14：无缓存——每次实时解析，跑一次 pick_model.sh 不产生 .cache 目录
+h="$TMP/c14"; store="$h/store"; cmodel="$h/cache"; mkdir -p "$store"
 cp "$TMP/c13/store/entry_test.info" "$store/entry_test.info"
-printf '2026-12-17 cached-fake-model x9.99\n' > "$cmodel/model"
 resolved="$(env -i HOME="$h" PATH="$BASIC_PATH" CB_LOCAL_STORAGE_DIR="$store" CB_MODEL_CACHE_DIR="$cmodel" /bin/bash "$ROOT/scripts/pick_model.sh" --info 2>/dev/null)"
-assert_eq "$resolved" "cheap-free rate=x0.00" "用例14 隔日缓存不命中、每次重新解析"
+assert_eq "$resolved" "cheap-free rate=x0.00" "用例14 无缓存、每次实时解析"
+[[ ! -d "$cmodel" ]] && ok "用例14 运行后不产生缓存目录(CB_MODEL_CACHE_DIR)" || bad "用例14 运行后不产生缓存目录" "目录 $cmodel 存在"
+[[ ! -d "$ROOT/.cache" ]] && ok "用例14 运行后不产生仓库 .cache 目录" || bad "用例14 运行后不产生仓库 .cache 目录" "$ROOT/.cache 存在"
 
 # 用例15：限流文案触发 RETRY=1 backoff 与同档重试（测试用 CB_BACKOFF_SECS=0 免等待）
 h="$TMP/c15"; out="$TMP/c15.out"; err="$TMP/c15.err"
@@ -302,15 +303,20 @@ cb "$h" STUB_LONG_OUTPUT=1 -- --exec "长产出任务" >"$out" 2>"$err"; rc=$?
 assert_eq "$rc" "0" "用例19b 长产出退出码 0"
 assert_nogrep 'SUSPECT=no-output' "$out" "用例19b 长产出不命中 SUSPECT"
 
-# 用例20：文档口径一致性 grep 断言（三处阶梯口径一致、无写死 glm 兜底残留）
+# 用例20：文档口径一致性 grep 断言（三处阶梯口径一致、无写死 glm 兜底、无历史/缓存残留）
 MODELS_MD="$ROOT/references/models.md"
-for f in "$SKILL_MD" "$README_MD" "$MODELS_MD"; do
-  assert_grep '倍率最低' "$f" "用例20 $(basename "$f") 含最低倍率动态选型口径"
-  if grep -qE '阶梯|逐级' "$f"; then ok "用例20 $(basename "$f") 含阶梯/逐级口径"; else bad "用例20 $(basename "$f") 含阶梯/逐级口径" "未命中"; fi
+for f in "$SKILL_MD" "$README_MD" "$MODELS_MD" "$LESSONS_MD"; do
+  if [[ "$f" != "$LESSONS_MD" ]]; then
+    assert_grep '倍率最低' "$f" "用例20 $(basename "$f") 含最低倍率动态选型口径"
+    if grep -qE '阶梯|逐级' "$f"; then ok "用例20 $(basename "$f") 含阶梯/逐级口径"; else bad "用例20 $(basename "$f") 含阶梯/逐级口径" "未命中"; fi
+  fi
   assert_nogrep '一律 `CB_MODEL=glm-5.3-flash`' "$f" "用例20 $(basename "$f") 无一律 glm 残留"
   assert_nogrep '切 glm-5.3-flash 兜底' "$f" "用例20 $(basename "$f") 无切 glm 固定兜底残留"
   assert_nogrep '结果按天缓存' "$f" "用例20 $(basename "$f") 无按天缓存命中实现"
   assert_nogrep '每天只解析一次' "$f" "用例20 $(basename "$f") 无按天缓存命中实现(2)"
+  for stale in '临时补丁' '按天缓存' '上游曾' '旧结论' '每日只解析' '上游旧结论'; do
+    assert_nogrep "$stale" "$f" "用例20 $(basename "$f") 无历史残留: $stale"
+  done
 done
 assert_grep '账号级限流，并发越高越早打满' "$SKILL_MD" "用例20 并发依据是账号级限流"
 assert_grep '退出码 96' "$SKILL_MD" "用例20 SKILL.md 含退出码 96"

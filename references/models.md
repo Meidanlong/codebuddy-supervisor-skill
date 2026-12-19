@@ -30,8 +30,8 @@
 ## 选型规则（性价比阶梯）
 
 1. **每个任务开始，必须先解析本机账号模型目录**（`~/.codebuddy/local_storage/entry_*.info`），取**倍率最低一档**（`x0.00` 免费优先）并按**倍率升序**建立候选链；同倍率按 `isDefault` → 上下文窗口大 → 支持工具调用排序。**始终用当前可用的最便宜档**；该档限流 / 被关闭 / 不可用时自动取**性价比第二高**的，再不行取第三，一直沿链逐级降级。**禁止写死任何模型名作为兜底档**。
-2. **派发首行必须打屏**：`model=<id> rate=<x0.00> rank=<k> ladder=<链长度>`（无倍率写 `rate=?`）。`--verdict` 第二行追加 `MODEL=<最终档> LADDER=<尝试档数>`，第三行为 `FALLBACK=<none|ratelimit|unavailable> rank=<k>`。
-3. **同一任务内多批次复用同一次解析结果**（env `CB_MODEL_ID` / `CB_RATE`）；**不允许按天缓存跨任务复用**（隔天的缓存不得直接命中）。`.cache/model` 只写当日记录、不参与选型。
+2. **派发首行必须打屏**：`model=<id> rate=<x0.00> rank=1 ladder=<链长度>`（无倍率写 `rate=?`；换档时另打 `FALLBACK=... rank=<k>`）。`--verdict` 第二行追加 `MODEL=<最终档> LADDER=<尝试档数>`，第三行为 `FALLBACK=<none|ratelimit|unavailable> rank=<k>`。
+3. 每次任务开始实时解析一次，同一任务内多批次复用解析结果（env `CB_MODEL_ID` / `CB_RATE`）；不做跨任务缓存。
 4. 取不到模型表时脚本退出码 1、不输出，调用方**省略 `--model`** 用 CLI 默认（`rate=?`），不因选型失败而中断派发。
 5. 降级**必须打屏**：`FALLBACK=<下一档id> rate=<x.xx> rank=<k> reason=ratelimit|unavailable`。全链耗尽打屏 `LADDER_EXHAUSTED=<n>` 并以**退出码 96** 结束。
 6. 质量例外只留一句：最便宜档跑挂（`rc≠0` 或结果不达标）时，当次任务可显式升档，不做按任务类型的预分级路由；用户显式 `CB_MODEL` 才指定模型。
