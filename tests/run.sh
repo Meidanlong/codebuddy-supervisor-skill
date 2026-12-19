@@ -328,6 +328,68 @@ assert_grep 'SUSPECT=1' "$SKILL_MD" "用例20 SKILL.md 含 SUSPECT=1 复核口�
 assert_grep 'model=' "$CB_RUN" "用例20 cb_run.sh 有 model=/rate= 打屏实现"
 assert_nogrep 'glm-5.3-flash' "$CB_RUN" "用例20 cb_run.sh 无写死 glm 兜底"
 
+# ===== 用例21~：日度复盘 daily_review.sh =====
+DR="$ROOT/scripts/daily_review.sh"
+assert_file "$DR" "用例21 daily_review.sh 存在"
+# 构造隔离数据：runs/<date>/*.log.done + projects/<proj>/s.jsonl
+DRROOT="$TMP/daily"; DREPO="$DRROOT/projects/proj"; DRRUN="$DRROOT/runs/2026-12-19"; DRREV="$DRROOT/reviews"
+mkdir -p "$DREPO" "$DRRUN" "$DRREV"
+# 固定时间戳：2026-12-19 03:00:00 UTC 附近（毫秒），避开当前时分秒漂移
+TS=$(( $(date -j -f '%Y-%m-%d %H:%M:%S' '2026-12-19 03:00:00' +%s 2>/dev/null || date -d '2026-12-19 03:00:00' +%s) * 1000 ))
+printf '%s\n' \
+  "{\"timestamp\":$TS,\"type\":\"function_call\",\"sessionId\":\"sess-a\",\"providerData\":{\"model\":\"m1\",\"requestModelId\":\"m1\"},\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}}" \
+  "{\"timestamp\":$((TS+1000)),\"type\":\"function_call\",\"sessionId\":\"sess-b\",\"providerData\":{\"model\":\"m2\",\"requestModelId\":\"m2\"},\"message\":{\"usage\":{\"inputTokens\":200,\"outputTokens\":40}}}" \
+  "{\"timestamp\":$((TS+2000)),\"type\":\"function_call\",\"sessionId\":\"sess-c\",\"providerData\":{\"model\":\"m1\",\"requestModelId\":\"m1\"},\"message\":{\"usage\":{\"input_tokens\":300}}}" \
+  > "$DREPO/s.jsonl"
+printf 'rc=0 elapsed=100s lines=5\n' > "$DRRUN/a.log.done"; : > "$DRRUN/a.log"
+printf 'rc=3 elapsed=1000s lines=9\n' > "$DRRUN/b.log.done"; printf 'SUSPECT=no-output\nLADDER_EXHAUSTED=4\n' > "$DRRUN/b.log"
+DREnv=(env -i HOME="$TMP" PATH="$BASIC_PATH" CB_HOME="$DRROOT" CB_REVIEW_JQ=jq)
+
+# 21a 真实构造数据：报告生成、两节、统计、按 session/model、异常
+"${DREnv[@]}" /bin/bash "$DR" --date 2026-12-19 > "$TMP/dr.out" 2>"$TMP/dr.err"; rc=$?
+assert_eq "$rc" "0" "用例21 daily_review 退出码 0"
+DREP="$DRREV/review-2026-12-19.md"
+assert_file "$DREP" "用例21 报告按 review-<date>.md 命名落盘"
+assert_grep '## 本机优化' "$DREP" "用例21 报告含本机优化节"
+assert_grep '## 通用优化' "$DREP" "用例21 报告含通用优化节"
+assert_grep '批次数: 2' "$DREP" "用例21 报告含批次数"
+assert_grep '总耗时: 1100s' "$DREP" "用例21 报告含总耗时"
+assert_grep 'token in/out: 600 / 60' "$DREP" "用例21 token in/out 聚合（含 inputTokens 变体）"
+assert_grep 'sess-a' "$DREP" "用例21 按 session 聚合"
+assert_grep 'm1' "$DREP" "用例21 按 model 聚合"
+assert_grep 'SUSPECT' "$DREP" "用例21 异常列表含 SUSPECT"
+assert_grep 'LADDER_EXHAUSTED' "$DREP" "用例21 异常列表含 LADDER_EXHAUSTED"
+assert_grep 'rc=3' "$DREP" "用例21 异常列表含 rc≠0"
+assert_grep '近 7 日趋势' "$DREP" "用例21 报告含近 7 日趋势"
+assert_grep '字段缺失 in=0 / out=1' "$DREP" "用例21 字段缺失记 n/a 统计"
+DR_LINES="$(wc -l < "$DREP" | tr -d ' ')"
+if [[ "$DR_LINES" -le 120 ]]; then ok "用例21 报告 ≤120 行"; else bad "用例21 报告 ≤120 行" "实际行数 ${DR_LINES}"; fi
+
+# 21b 字段缺失记 n/a 且不编造：缺 output_tokens 的那行 out 记 n/a
+assert_grep 'n/a，未估算补数' "$DREP" "用例21 字段缺失记 n/a 不估算"
+
+# 21c jq 缺失降级：CB_REVIEW_JQ 指向不存在路径，输出到独立目录避免覆盖 jq 版
+"${DREnv[@]}" CB_REVIEW_JQ="$TMP/no-such-jq" CB_REVIEW_DIR="$DRROOT/reviews-fallback" /bin/bash "$DR" --date 2026-12-19 > "$TMP/drj.out" 2>"$TMP/drj.err"; rc=$?
+assert_eq "$rc" "0" "用例21 jq 缺失降级退出码 0"
+assert_grep '解析: awk-fallback' "$DRROOT/reviews-fallback/review-2026-12-19.md" "用例21 降级路径标记"
+assert_grep 'token in/out: 600 / 60' "$DRROOT/reviews-fallback/review-2026-12-19.md" "用例21 降级后 token 与 jq 路径一致"
+
+# 21d 空日期：无 runs 无 jsonl，报告仍生成、全 n/a 或 0、不崩
+"${DREnv[@]}" /bin/bash "$DR" --date 2099-01-01 > "$TMP/dre.out" 2>"$TMP/dre.err"; rc=$?
+assert_eq "$rc" "0" "用例21 空日期退出码 0"
+assert_file "$DRREV/review-2099-01-01.md" "用例21 空日期仍生成报告"
+assert_grep '批次数: 0' "$DRREV/review-2099-01-01.md" "用例21 空日期批次数 0"
+assert_grep 'token in/out: 0 / 0' "$DRREV/review-2099-01-01.md" "用例21 空日期 token 0 非编造"
+
+# 21e 文档口径：沟通三拍 / 日度复盘 / 分类判据 / push 边界 / 10-11 原文仍在
+assert_grep '沟通三拍' "$SKILL_MD" "用例21 SKILL.md 含沟通三拍小节"
+assert_grep '日度复盘' "$SKILL_MD" "用例21 SKILL.md 含日度复盘条款"
+assert_grep '换机即失效' "$SKILL_MD" "用例21 SKILL.md 含分类判据"
+assert_grep '仅限本技能仓库 master' "$SKILL_MD" "用例21 SKILL.md 含 push 授权边界"
+assert_grep '收割即打卡' "$SKILL_MD" "用例21 纪律第10条原文仍在"
+assert_grep '派发即一行' "$SKILL_MD" "用例21 纪律第11条原文仍在"
+assert_grep '日度复盘' "$README_MD" "用例21 README.md 含日度复盘摘要"
+
 echo "===== 结果: PASS=$PASS FAIL=$FAIL ====="
 if [[ "$FAIL" -gt 0 ]]; then
   printf '失败用例: %s\n' "${FAILED_CASES[*]}"

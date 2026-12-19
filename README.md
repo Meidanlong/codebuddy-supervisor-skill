@@ -16,7 +16,7 @@
 - **三层协作（你 → 我 → CodeBuddy）**：你提需求与拍板，豆包只做澄清 / 审方案 / 验收，CodeBuddy 负责动手。
 - **中 / 大任务必须先出方案，小任务直接派发**：中/大任务先让 CodeBuddy 给出方案、确认后再动手；小任务（只读/单点/可逆）按任务分级口径直接派发、不强制出方案。
 - **删除 / 卸载 / 改配置走三步审核法**：列清单 → 交你审核 → 确认后执行，不可逆操作不绕过。
-- **经验沉淀闭环**：每次任务后把踩坑与有效做法沉淀进 `references/lessons-learned.md`，下次执行前先查。
+- **经验沉淀闭环**：每次任务后把踩坑与有效做法沉淀进 `references/lessons-learned.md`，下次执行前先查；另有**日度复盘**（每日 03:00 对比前一日，`scripts/daily_review.sh --date <date>` 出报告到 `~/.codebuddy/reviews/`，含本机优化/通用优化两节，通用项走闭环、本机项不 push）——详见 SKILL.md「日度复盘」。
 - **执行超期主动排查根因**：CodeBuddy 长时间无进展时，豆包主动诊断（空转 / 卡凭证 / 超能力 / 沙箱网络）并修正再继续，不干等。
 
 ## 派发拓扑与验收口径（与 DMP 同口径）
@@ -69,7 +69,7 @@
 
 **等待口径（防空等）**：`.done` 永远写在**真实运行日志旁**（`~/.codebuddy/runs/.../<日志>.done`，路径从 `cb_run.sh` stderr 首行的 `log=...` 解析）；`/tmp` 下重定向 stdout 的文件旁**没有** `.done`，盯它只会空等（2026-12 实测空等 7 分钟的根因）。优先一次阻塞：`until [ -f "<runlog>.done" ]; do sleep 20; done`。
 
-**成本度量**：每次派发把一行成本记录追加进该任务的 evidence（字段约定：`ts | 任务 | session | rc | elapsed_s | turns | in_tokens | out_tokens | log`；elapsed/turns 取自 `.done`，token 取自 `--verdict` 的 json 或 session jsonl 末次 usage，取不到记 `n/a`），供周期复盘。
+**成本度量**：每次派发把一行成本记录追加进该任务的 evidence（字段约定：`ts | 任务 | session | rc | elapsed_s | turns | in_tokens | out_tokens | log`；elapsed/turns 取自 `.done`，token 取自 `--verdict` 的 json 或 session jsonl 末次 usage，取不到记 `n/a`）。该记录供**日度复盘**聚合（`scripts/daily_review.sh`，从 runs/*.log.done 与 projects/**/*.jsonl usage 取数，取不到记 n/a、不估算）。
 
 **日志安全**：`~/.codebuddy/runs` 目录 700、文件 600，不进任何 git。日志**可能含凭证、命令、路径等敏感信息，脚本不自动清理**，按需手动清理：
 
