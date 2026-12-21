@@ -157,9 +157,9 @@ claude -p "{任务描述 + 进度契约，状态文件路径写 $DIR/progress.js
 
 9. **主 Worker**：把子 Worker 的进度和自己的阶段进展统一追加进 `events`（`read=false`），必要时更新 `state` / `phase` / `updated_at`。
 
-10. **Router**：短轮询 `progress_poll.sh --timeout 60 --stale 0`—— 脚本捞出 `read=false` 事件 → 按 `time` 升序输出 → 立即标 `read=true` 原子写回；有事件或终态立刻返回（≤60 秒），退出码 2 表示这一轮没事件，直接再调一轮，**禁止一次调用传几分钟的超时干等**。
+10. **Router**：调用 `progress_poll.sh`—— 捞出 `read=false` 事件 → 按 `time` 升序输出 → 立即标 `read=true` 原子写回。有新事件或到终态就返回。
 
-11. **Router**：每拿到事件就在回复里打屏给用户 —— 原样转发、不重新总结、不扩展；多条按时间顺序合并成一两句；普通进度不读 `log_path` 的完整日志。没有新事件（退出码 2）就不说话，继续下一轮。
+11. **Router**：把拿到的事件整理成简单自然语言反馈用户 —— 原样转发、不重新总结、不扩展；多条按时间顺序合并成一两句；普通进度不读 `log_path` 的完整日志。
 
 12. **主 / 子 Worker**：实现并测试；失败自行定位修复，关键结论继续写入 `progress.json`。
 
@@ -203,7 +203,7 @@ claude -p "{任务描述 + 进度契约，状态文件路径写 $DIR/progress.js
 
 | 行为              | 谁做     | token 影响          | 处理方式                              |
 | --------------- | ------ | ----------------- | --------------------------------- |
-| 等待新事件           | 轮询脚本   | 几乎不耗 Router token | 每轮 ≤60 秒短轮询；有事件立刻返回打屏，不长时间挂起     |
+| 阻塞等待            | 轮询脚本   | 几乎不耗 Router token | 脚本承担，Router 不空转                   |
 | 定时读状态文件 / 捞未读事件 | 轮询脚本   | 极少                | 只传一句话事件                           |
 | 转发普通进度          | Router | 少量                | 原样转发，不总结、不读日志                     |
 | 读完整日志           | Router | 较高                | 仅失败、停滞、矛盾或结束时读相关片段                |
@@ -214,11 +214,11 @@ claude -p "{任务描述 + 进度契约，状态文件路径写 $DIR/progress.js
 
 
 ```
-# 盯所有任务（默认就是当前目录下的 .cbs）；Router 每轮用这个，≤60 秒必返回
-scripts/progress_poll.sh --timeout 60 --stale 0
+# 盯所有任务（默认就是当前目录下的 .cbs）
+scripts/progress_poll.sh --timeout 600 --stale 300
 
 # 只盯某个任务
-scripts/progress_poll.sh --file "$PWD/.cbs/{task-id}/progress.json" --timeout 60
+scripts/progress_poll.sh --file "$PWD/.cbs/{task-id}/progress.json" --timeout 600
 
 # 只捞一次（不等待）
 scripts/progress_poll.sh --once
@@ -230,4 +230,4 @@ scripts/progress_poll.sh --once
 
 * 有未读事件即输出并返回（退出码 0）；任一任务到终态输出 `[{task-id}] STATE=...` 返回 0；超时 2；`--stale` 秒无新事件输出 `STALE=` 返回 3；当前目录下没有任何任务（无 `.cbs` 目录或无任务子目录）输出 `NO_TASK` 返回 4。
 
-* 参数：`--file` / `--dir`（都不给默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（默认 60，0 不限；**不要传大值**）、`--stale`（默认 300，0 关闭）、`--once`。
+* 参数：`--file` / `--dir`（都不给默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（默认 900，0 不限）、`--stale`（默认 300，0 关闭）、`--once`。

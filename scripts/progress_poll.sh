@@ -3,13 +3,13 @@
 #
 # 用法:
 #   progress_poll.sh [--file <路径>]... [--dir <任务根目录>]...
-#                    [--interval 5] [--timeout 60] [--stale 300] [--once]
+#                    [--interval 5] [--timeout 900] [--stale 300] [--once]
 #
 #   --file      状态文件路径，可多次给
 #   --dir       任务根目录，扫描 <dir>/*/progress.json，可多次给
 #                （--file / --dir 都不给时默认 --dir "$PWD/.cbs"）
 #   --interval  轮询间隔秒数，默认 5
-#   --timeout   单次调用最长等待秒数，默认 60；0 表示不限时（Router 应短轮询，不要传大值）
+#   --timeout   总超时秒数，默认 900；0 表示不限时
 #   --stale     多久无新事件标记停滞，默认 300；0 表示关闭
 #   --once      只捞一次，立即退出
 #
@@ -39,7 +39,7 @@ def parse_args():
     p.add_argument("--file", action="append", default=[])
     p.add_argument("--dir", action="append", default=[])
     p.add_argument("--interval", type=float, default=5)
-    p.add_argument("--timeout", type=float, default=60)
+    p.add_argument("--timeout", type=float, default=900)
     p.add_argument("--stale", type=float, default=300)
     p.add_argument("--once", action="store_true")
     return p.parse_args()
