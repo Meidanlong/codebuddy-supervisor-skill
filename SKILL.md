@@ -20,6 +20,7 @@ description: Router–Worker 路由协作 skill。豆包是 Router，只做需�
 | **主 Worker** | CodeBuddy 或 Claude Code 的主 session | 理解需求并出方案；列测试点；决定并发度并派生 / 安排子 Worker；汇总进度；统一写状态文件；实现与测试；追加最终结论 | 不绕过主 Worker 让子 Worker 直接对接 Router              |
 | **子 Worker** | 主 Worker 派生的子 session              | 执行被分配的独立子任务；向主 Worker 汇报一句话进度                                 | 不直接写状态文件；不直接回复 Router 或用户                      |
 | **轮询脚本**     | `scripts/progress_poll.sh`         | 定时读状态文件；捞未读事件、按时间排序输出、立即标已读；检测终态                              | 不做理解与总结                                        |
+| **选档脚本**     | `scripts/best_model.sh`            | 实时白名单 + 本地倍率表，排出倍率最低的模型，输出 `<id> x0.00`                                | 不判断模型能力强弱、不记历史选择                            |
 | 用户           | ——                                 | 发出原始需求；在需求歧义、方案分歧、连续失败时做最终判断                                  | 不需要主动定时询问进度                                    |
 
 ### 1.1 核心约束
@@ -112,7 +113,11 @@ DIR="$PWD/.cbs/$TASK_ID"
 mkdir -p "$DIR"
 
 # 1. Worker = CodeBuddy（默认）
+#    模型档位：每次派发前现取当前性价比最高档（倍率最低），用户点名模型时不覆盖。
+#    scripts/best_model.sh 输出 "<id> x0.00"；--list 看全量排序，--top N 看前 N 档。
+MODEL="$(scripts/best_model.sh | awk '{print $1}')"
 codebuddy -p "{任务描述 + 下方进度契约，状态文件路径写 $DIR/progress.json}" \
+  --model "$MODEL" \
   --port 0 --autocompact auto --dangerously-skip-permissions --output-format text \
   --session-id {业务方向名} >"$DIR/task.log" 2>"$DIR/task.err"; echo "rc=$?" >"$DIR/task.done"
 
