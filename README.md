@@ -7,7 +7,7 @@ Router–Worker 路由协作 skill：豆包是 Router（需求对齐、方案与
 ## 文件
 
 ```
-SKILL.md                 角色分工、任务目录约定、状态文件契约、16 步流程、启动命令、异常处理、两个脚本说明
+SKILL.md                 角色分工、任务目录约定、状态文件契约、18 步流程（Router 拆步串行派）、启动命令、异常处理、步骤拆分与超时、两个脚本说明
 scripts/progress_poll.sh 轮询 progress.json（单个文件或整个 .cbs 目录），捞未读事件并立即标已读
 scripts/best_model.sh    按实时白名单 + 本地倍率排序，取当前性价比最高（倍率最低）的模型档
 ```
