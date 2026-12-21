@@ -1,6 +1,6 @@
 # codebuddy-supervisor
 
-轻量路由式协作 skill：豆包只做需求对齐、方案审核、分发决策与异常复核；执行交给 CodeBuddy（或 Claude Code）主 session；每个任务一份进度文件 `~/workspace/.cbs/<task-id>/progress.json`，轮询脚本负责捞未读事件。
+Router–Worker 路由协作 skill：豆包是 Router（需求对齐、方案与测试点审核、分发决策、异常复核），CodeBuddy / Claude Code 是 Worker（出方案、写代码、跑测试）。每个任务一份进度文件 `./.cbs/{task-id}/progress.json`，轮询脚本负责捞未读事件。
 
 完整规范见 [SKILL.md](SKILL.md)。
 
@@ -14,9 +14,9 @@ scripts/progress_poll.sh 轮询 progress.json（单个文件或整个 .cbs 目�
 ## 快速开始
 
 ```bash
-# 启动：按 SKILL.md「启动命令」直接起 codebuddy / claude 主 session（后台运行）
-# 轮询：一次盯所有任务，有新事件或到终态就返回
-scripts/progress_poll.sh --dir ~/workspace/.cbs --timeout 600
+# 启动：按 SKILL.md「启动命令」，在当前目录下直接起 codebuddy / claude 主 session（后台运行）
+# 轮询：默认识别当前目录下的 .cbs，有新事件或到终态就返回
+scripts/progress_poll.sh --timeout 600
 ```
 
 ## 依赖
