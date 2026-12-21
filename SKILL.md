@@ -128,6 +128,7 @@ codebuddy -p "{任务描述 + 下方进度契约，状态文件路径写 $DIR/pr
   --model "$MODEL" \
   --port 0 --autocompact auto --dangerously-skip-permissions --output-format text \
   --session-id {业务方向名} >"$DIR/task.log" 2>"$DIR/task.err"; echo "rc=$?" >"$DIR/task.done"
+# 3. 超时/停滞判定后重派之前：先 codebuddy ps 确认上一跑已停（没停就 kill 掉），否则同目录双写
 ```
 
 ### 4.1 进度契约（Router 拼在任务描述末尾，路径填绝对路径）
@@ -193,7 +194,7 @@ codebuddy -p "{任务描述 + 下方进度契约，状态文件路径写 $DIR/pr
 | 测试失败           | Worker          | Worker 自行定位修复；Router 仅在最终失败或反复失败时读日志片段复核        |
 | 模型限额 / 限流      | Router          | 把该档写进 `--exclude` 重新选档派发；所有档都不可用时停下告知用户，等额度重置    |
 | 用户说看不到进度       | Router          | 先查是否把 poll 输出漏抄在回复正文里（脚本执行过但没抄 = 用户侧空白），补抄并继续  |
-| 某步超时 / 停滞       | Router          | 先读状态和日志尾部定位卡点；动作只有缩小本步、再切细重派、判本步失败三种，不整任务重派 |
+| 某步超时 / 停滞       | Router          | 先读状态和日志尾部定位卡点，再确认上一跑进程是否还活着（活着就掐掉或再等一轮）；动作只有缩小本步、再切细重派、判本步失败三种，不整任务重派 |
 | 某步验收不通过        | Router          | 打回同一步，缺口一次说透；同一问题最多往返一次，仍不过交用户                    |
 | 长时间无新事件        | Router          | 脚本输出 `STALE=` 后，Router 读状态判断卡点                  |
 | 事件之间矛盾         | Router          | 读对应 `log_path` 复核                               |
@@ -304,6 +305,8 @@ CB_MODEL_EXCLUDE="a,b" scripts/best_model.sh              # 环境变量等价�
 
 ### 11.4 超时或停滞时
 
-* `TIMEOUT`（退出码 2）/ `STALE`（退出码 3）先读 `progress.json` 和日志尾部判断卡在哪，再决定动作。
+* `TIMEOUT`（退出码 2）/ `STALE`（退出码 3）先读 `progress.json` 和日志尾部判断卡在哪，**再看上一跑进程死没死**（`codebuddy ps`，或按 `task-id` 找对应进程）。
+* 进程还活着：二选一 —— 延长一次（最多再等一个超时周期），或掐掉（`codebuddy kill <id>`，`task.log` / `task.err` 留作证据）。**只有确认上一跑停了才允许重派**，否则同一目录双写、状态文件互相覆盖。
+* 进程已结束：按 `task.done` 的 `rc=` 和日志尾部定性，再决定动作。
 * 动作只有三种：要求 Worker 缩小本步范围、把本步再切细重派、本步判失败计入结论。**不整任务重派**，也不许原地死等。
 * 子 Worker 数量、内部怎么并行，一律由主 Worker 决定；Router 只给"哪些文件不能并行改"的边界，不指定路数。
