@@ -39,9 +39,9 @@ description: Router–Worker 路由协作 skill。豆包是 Router，只做需�
 
 
 
-* **任务根目录 = 当前工作目录下的&#x20;**`.cbs/`（即 `./.cbs/`）。一个任务一个目录：`./.cbs/{task-id}/`，里面放 `progress.json`、`task.log`、`task.err`、`task.done`。
+* **任务根目录 = 当前工作目录下的 `.cbs/`**（即 `./.cbs/`）。一个任务一个目录：`./.cbs/{task-id}/`，里面放 `progress.json`、`task.log`、`task.err`、`task.done`。
 
-* `{task-id}`**&#x20;由 Router 在派发时生成**：`$(date +%Y%m%d-%H%M%S)-{slug}`，例如 `20261221-113500-fix-login`。**不是 session 名**——session 名（`--session-id`）是业务方向级的、跨任务复用；`{task-id}` 是单次任务级的、每次唯一，所以同方向并行多个任务也不会撞目录。
+* `{task-id}` **由 Router 在派发时生成**：`$(date +%Y%m%d-%H%M%S)-{slug}`，例如 `20261221-113500-fix-login`。**不是 session 名**——session 名（`--session-id`）是业务方向级的、跨任务复用；`{task-id}` 是单次任务级的、每次唯一，所以同方向并行多个任务也不会撞目录。
 
 * Router 在任务描述里把**绝对路径**告诉 Worker（`$PWD/.cbs/{task-id}/progress.json`），Worker 只写这一个文件。
 
@@ -112,7 +112,7 @@ TASK_ID="$(date +%Y%m%d-%H%M%S)-{slug}"
 DIR="$PWD/.cbs/$TASK_ID"
 mkdir -p "$DIR"
 
-# 1. 选模型档：取当前倍率最低的可用档；已限额/限流的档用 --exclude 跳过
+# 1. 选模型档：取当前倍率最低的可用档；已限额/限流的档用 --exclude 跳过（明细见第 10 节）
 #    scripts/best_model.sh                     → "hy4flash-free x0.00"
 #    scripts/best_model.sh --list              → 全量排序
 #    scripts/best_model.sh --exclude a,b       → 剔除黑名单后取首档
@@ -128,6 +128,8 @@ codebuddy -p "{任务描述 + 下方进度契约，状态文件路径写 $DIR/pr
 
 ### 4.1 进度契约（Router 拼在任务描述末尾，路径填绝对路径）
 
+`{DIR}` / `{task-id}` 是占位符：实际拼进任务描述时替换成第 4 节算出的 `$DIR`（绝对路径）和 `$TASK_ID`，Worker 只认最终写进去的绝对路径。
+
 
 
 ```
@@ -138,7 +140,7 @@ codebuddy -p "{任务描述 + 下方进度契约，状态文件路径写 $DIR/pr
 3. 高频内部动作不写；结束追加 summary 事件并把 state 置为 success 或 failed。
 ```
 
-## 5. 工作流（15 步，每步主语）
+## 5. 工作流（16 步，每步主语）
 
 
 
@@ -148,29 +150,31 @@ codebuddy -p "{任务描述 + 下方进度契约，状态文件路径写 $DIR/pr
 
 3. **Router**：判断是否有关键歧义。有 → Router 向用户澄清；无 → 进入下一步。
 
-4. **主 Worker**：出实现方案 + 测试点清单 + 单 / 多 session 建议 + 风险；只回结论，不贴完整代码和长篇解释。
+4. **Router**：派发前选档并启动 Worker —— 先跑 `scripts/best_model.sh` 取当前倍率最低的可用档（已限额 / 限流的档用 `--exclude` 跳过，用户点名模型则直接用点名档，明细见第 10 节），再按第 4 节命令生成 `{task-id}`、建 `./.cbs/{task-id}/`、把 `progress.json` 绝对路径与进度契约拼进任务描述，后台启动 CodeBuddy。**没选档不派发**（不写 `--model` 会落到默认档，倍率最高）。
 
-5. **Router**：对照用户原话审核 —— 是否偏离需求、漏约束；测试点是否覆盖正常 / 异常 / 边界；并发边界是否合理。结论：同意 / 有条件同意 / 需要修改；有缺口只指出缺口让 Worker 补，不重新设计。同一问题最多往返一次，仍不一致交用户。
+5. **主 Worker**：出实现方案 + 测试点清单 + 单 / 多 session 建议 + 风险；只回结论，不贴完整代码和长篇解释。
 
-6. **主 Worker**：方案确认后初始化 `.cbs/{task-id}/progress.json`，写首条 `phase` 事件（`read=false`）。
+6. **Router**：对照用户原话审核 —— 是否偏离需求、漏约束；测试点是否覆盖正常 / 异常 / 边界；并发边界是否合理。结论：同意 / 有条件同意 / 需要修改；有缺口只指出缺口让 Worker 补，不重新设计。同一问题最多往返一次，仍不一致交用户。
 
-7. **主 Worker**：决定单 / 多 session 并派生子 Worker—— 强依赖串行；模块边界清楚、接口稳定、可独立测试则并发。Router 只给并发边界意见（哪些可并行、哪些必须串行、哪些文件不能并行改），不写子 Worker 的 prompt。
+7. **主 Worker**：方案确认后初始化 `.cbs/{task-id}/progress.json`，写首条 `phase` 事件（`read=false`）。
 
-8. **子 Worker**：完成子任务后向主 Worker 汇报一句话进度。
+8. **主 Worker**：决定单 / 多 session 并派生子 Worker—— 强依赖串行；模块边界清楚、接口稳定、可独立测试则并发。Router 只给并发边界意见（哪些可并行、哪些必须串行、哪些文件不能并行改），不写子 Worker 的 prompt。
 
-9. **主 Worker**：把子 Worker 的进度和自己的阶段进展统一追加进 `events`（`read=false`），必要时更新 `state` / `phase` / `updated_at`。
+9. **子 Worker**：完成子任务后向主 Worker 汇报一句话进度。
 
-10. **Router**：调用 `progress_poll.sh`—— 捞出 `read=false` 事件 → 按 `time` 升序输出 → 立即标 `read=true` 原子写回。有新事件或到终态就返回。
+10. **主 Worker**：把子 Worker 的进度和自己的阶段进展统一追加进 `events`（`read=false`），必要时更新 `state` / `phase` / `updated_at`。
 
-11. **Router**：把拿到的事件整理成简单自然语言反馈用户 —— 原样转发、不重新总结、不扩展；多条按时间顺序合并成一两句；普通进度不读 `log_path` 的完整日志。
+11. **Router**：调用 `progress_poll.sh`—— 捞出 `read=false` 事件 → 按 `time` 升序输出 → 立即标 `read=true` 原子写回。有新事件或到终态就返回。
 
-12. **主 / 子 Worker**：实现并测试；失败自行定位修复，关键结论继续写入 `progress.json`。
+12. **Router**：把拿到的事件整理成简单自然语言反馈用户 —— 原样转发、不重新总结、不扩展；多条按时间顺序合并成一两句；普通进度不读 `log_path` 的完整日志。
 
-13. **主 Worker**：任务结束时追加 summary 事件并把 `state` 置为 `success` 或 `failed`，附日志路径。
+13. **主 / 子 Worker**：实现并测试；失败自行定位修复，关键结论继续写入 `progress.json`。
 
-14. **Router**：轮询脚本读到终态后收尾，判断成功 / 失败。
+14. **主 Worker**：任务结束时追加 summary 事件并把 `state` 置为 `success` 或 `failed`，附日志路径。
 
-15. **Router**：在异常或结束时介入 —— 成功则概括完成内容；失败则说明失败点与日志路径；证据不足则要求补证；需求歧义则再向用户澄清；停滞或事件矛盾则读相关日志片段复核。**正常通过时不逐条核对测试结果**。
+15. **Router**：轮询脚本读到终态后收尾，判断成功 / 失败。
+
+16. **Router**：在异常或结束时介入 —— 成功则概括完成内容；失败则说明失败点与日志路径；证据不足则要求补证；需求歧义则再向用户澄清；停滞或事件矛盾则读相关日志片段复核。**正常通过时不逐条核对测试结果**。
 
 ## 6. 异常处理
 
@@ -235,3 +239,21 @@ scripts/progress_poll.sh --once
 * 有未读事件即输出并返回（退出码 0）；任一任务到终态输出 `[{task-id}] STATE=...` 返回 0；超时 2；`--stale` 秒无新事件输出 `STALE=` 返回 3；当前目录下没有任何任务（无 `.cbs` 目录或无任务子目录）输出 `NO_TASK` 返回 4。
 
 * 参数：`--file` / `--dir`（都不给默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（默认 900，0 不限）、`--stale`（默认 300，0 关闭）、`--once`。
+
+## 10. 选档脚本：`scripts/best_model.sh`
+
+工作流第 4 步派发前必跑一次，决定 `--model` 用哪个档。**不跑就落到 codebuddy 默认档（倍率 x2.00，最贵）。**
+
+```
+scripts/best_model.sh                                     # 只输出首档，如 "hy4flash-free x0.00"
+scripts/best_model.sh --top 5                             # 前 5 档
+scripts/best_model.sh --list                              # 全量，按倍率升序
+scripts/best_model.sh --exclude hy4flash-free,hy4flash    # 跳过已限额 / 限流的档
+CB_MODEL_EXCLUDE="a,b" scripts/best_model.sh              # 环境变量等价写法
+```
+
+* 取数：候选集来自 `codebuddy --help` 里 `--model` 行的 `Currently supported:(...)`，每次实时探测；倍率来自 `~/.codebuddy/local_storage/entry_*.info` 的 `models[].credits`（形如 `"x0.03 credits"`）。
+* 排序：先剔除 `--exclude` 命中项 → 按倍率升序 → 同倍率保持 CLI 原顺序 → 读不到倍率的排最后。
+* 接进派发：`MODEL="$(scripts/best_model.sh | awk '{print $1}')"`，再 `--model "$MODEL"`。
+* 退出码：0 正常；1 取不到实时白名单（不回退任何缓存模型名，直接停）；2 参数错误；3 黑名单把候选全部剔光（此时不要派发，告知用户等额度重置）。
+* 用户点名模型时以点名为准，脚本只用于没点名的场景。倍率只代表计费成本、不代表能力强弱 —— 任务吃力时用 `--top` 往上挑，不必死守首档。
