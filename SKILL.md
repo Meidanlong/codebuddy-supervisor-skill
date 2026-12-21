@@ -231,14 +231,3 @@ scripts/progress_poll.sh --once
 * 有未读事件即输出并返回（退出码 0）；任一任务到终态输出 `[{task-id}] STATE=...` 返回 0；超时 2；`--stale` 秒无新事件输出 `STALE=` 返回 3。
 
 * 参数：`--file` / `--dir`（都不给默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（默认 900，0 不限）、`--stale`（默认 300，0 关闭）、`--once`。
-
-## 10. 运行环境
-
-| 项 | 要求 |
-|---|---|
-| Shell / Python | bash（兼容 3.2 及以上）；`python3`（轮询脚本内部使用） |
-| CLI 任一 | `codebuddy` 或 `claude`，需在 PATH 中可执行 |
-| node | 用 nvm 安装时需先把其 bin 前置到 PATH：`export PATH="$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null \| sort -V \| tail -1):$PATH"`（两个 CLI 的 shebang 都是 `env node`，不前置会被系统 node 抢走） |
-| CodeBuddy 认证 | 终端里跑一次 `codebuddy` → `/login` 完成登录；**不要**注入 `CODEBUDDY_API_KEY`（会把登录态顶掉） |
-| Claude 认证 | 由本机 `~/.claude/settings.json` 配置（网关地址、模型）决定，skill 不写死 |
-| 工作目录 | 以 Router 当前工作目录为准；真实任务不在 `/tmp` 下跑 |
