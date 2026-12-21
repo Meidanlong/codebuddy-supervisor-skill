@@ -2,7 +2,7 @@
 
 name: codebuddy-supervisor
 
-description: Router–Worker 路由协作 skill。豆包是 Router，只做需求对齐、方案与测试点审核、分发决策、异常复核；CodeBuddy 或 Claude Code 是 Worker，负责出方案、写代码、跑测试。每个任务一份状态文件 .cbs/{task-id}/progress.json，轮询脚本负责捞取未读事件，Router 只在关键节点被唤醒。
+description: Router–Worker 路由协作 skill。豆包是 Router，只做需求对齐、方案与测试点审核、分发决策、异常复核；CodeBuddy 是唯一 Worker，负责出方案、写代码、跑测试。每个任务一份状态文件 .cbs/{task-id}/progress.json，轮询脚本负责捞取未读事件，Router 只在关键节点被唤醒。
 
 
 
@@ -17,7 +17,7 @@ description: Router–Worker 路由协作 skill。豆包是 Router，只做需�
 | 角色           | 是谁                                 | 职责                                                            | 不做的事                                           |
 | ------------ | ---------------------------------- | ------------------------------------------------------------- | ---------------------------------------------- |
 | **Router**   | 豆包                                 | 提取约束与测试点；必要时向用户澄清；审核方案与测试点；给并发边界意见；转发简短进度；异常或结束时介入说明          | 不重写需求；不重新设计方案；不通读全部日志；不逐条复核测试；不直接派生或对接子 Worker |
-| **主 Worker** | CodeBuddy 或 Claude Code 的主 session | 理解需求并出方案；列测试点；决定并发度并派生 / 安排子 Worker；汇总进度；统一写状态文件；实现与测试；追加最终结论 | 不绕过主 Worker 让子 Worker 直接对接 Router              |
+| **主 Worker** | CodeBuddy 的主 session | 理解需求并出方案；列测试点；决定并发度并派生 / 安排子 Worker；汇总进度；统一写状态文件；实现与测试；追加最终结论 | 不绕过主 Worker 让子 Worker 直接对接 Router              |
 | **子 Worker** | 主 Worker 派生的子 session              | 执行被分配的独立子任务；向主 Worker 汇报一句话进度                                 | 不直接写状态文件；不直接回复 Router 或用户                      |
 | **轮询脚本**     | `scripts/progress_poll.sh`         | 定时读状态文件；捞未读事件、按时间排序输出、立即标已读；检测终态                              | 不做理解与总结                                        |
 | **选档脚本**     | `scripts/best_model.sh`            | 实时白名单 + 本地倍率表，排出倍率最低的模型，输出 `<id> x0.00`                                | 不判断模型能力强弱、不记历史选择                            |
@@ -102,7 +102,7 @@ description: Router–Worker 路由协作 skill。豆包是 Router，只做需�
 
 ## 4. 启动命令（Router 执行）
 
-用 Bash 工具 `run_in_background: true` 启动；两条命令（CodeBuddy / Claude）二选一。`{...}` 为占位符，提交前替换。
+用 Bash 工具 `run_in_background: true` 启动；Worker 只有一个引擎 CodeBuddy，启动命令唯一。`{...}` 为占位符，提交前替换。
 
 
 
@@ -112,20 +112,18 @@ TASK_ID="$(date +%Y%m%d-%H%M%S)-{slug}"
 DIR="$PWD/.cbs/$TASK_ID"
 mkdir -p "$DIR"
 
-# 1. Worker = CodeBuddy（默认）
-#    模型档位：每次派发前现取当前性价比最高档（倍率最低），用户点名模型时不覆盖。
-#    scripts/best_model.sh 输出 "<id> x0.00"；--list 看全量排序，--top N 看前 N 档。
-MODEL="$(scripts/best_model.sh | awk '{print $1}')"
+# 1. 选模型档：取当前倍率最低的可用档；已限额/限流的档用 --exclude 跳过
+#    scripts/best_model.sh                     → "hy4flash-free x0.00"
+#    scripts/best_model.sh --list              → 全量排序
+#    scripts/best_model.sh --exclude a,b       → 剔除黑名单后取首档
+#    黑名单支持多次给、也支持 CB_MODEL_EXCLUDE="a,b"；过滤后无可用档退出码 3。
+MODEL="$(scripts/best_model.sh --exclude "{已限额的档，逗号分隔，没有就删掉这行参数}" | awk '{print $1}')"
+
+# 2. 启动 Worker（唯一引擎：CodeBuddy）
 codebuddy -p "{任务描述 + 下方进度契约，状态文件路径写 $DIR/progress.json}" \
   --model "$MODEL" \
   --port 0 --autocompact auto --dangerously-skip-permissions --output-format text \
   --session-id {业务方向名} >"$DIR/task.log" 2>"$DIR/task.err"; echo "rc=$?" >"$DIR/task.done"
-
-# 2. Worker = Claude Code（CodeBuddy 限额/限流，或用户说「用 claude 跑」时）
-claude -p "{任务描述 + 进度契约，状态文件路径写 $DIR/progress.json}" \
-  --dangerously-skip-permissions --output-format text \
-  >"$DIR/task.log" 2>"$DIR/task.err"; echo "rc=$?" >"$DIR/task.done"
-#   Claude 续会话用 --resume {uuid}；新会话可不传。
 ```
 
 ### 4.1 进度契约（Router 拼在任务描述末尾，路径填绝对路径）
@@ -183,6 +181,7 @@ claude -p "{任务描述 + 进度契约，状态文件路径写 $DIR/progress.js
 | 需求存在关键歧义       | Router          | 暂停，向用户澄清后再交给 Worker                             |
 | 方案审核不通过        | Router → Worker | Router 指具体缺口，主 Worker 修订后再提交；同一问题最多往返一次，仍不一致交用户 |
 | 测试失败           | Worker          | Worker 自行定位修复；Router 仅在最终失败或反复失败时读日志片段复核        |
+| 模型限额 / 限流      | Router          | 把该档写进 `--exclude` 重新选档派发；所有档都不可用时停下告知用户，等额度重置    |
 | 长时间无新事件        | Router          | 脚本输出 `STALE=` 后，Router 读状态判断卡点                  |
 | 事件之间矛盾         | Router          | 读对应 `log_path` 复核                               |
 | 多写者冲突          | Worker          | 主 Worker 统一写；必须多写时加文件锁，锁只覆盖「读 → 追加 / 标记 → 写回」   |
