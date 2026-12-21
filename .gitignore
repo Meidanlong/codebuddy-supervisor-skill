@@ -1,14 +1,5 @@
-# 本地维护、不进远程的文件
-
-# Session 映射表：记录本机实际的「业务方向 → session 名」对应情况，不外传。
-# 规范本身写在 SKILL.md「Session 管理」章节，所以忽略本文件不影响 skill 可用。
-references/sessions.md
-
-# 本机凭证：CODEBUDDY_API_KEY 等，绝不外传
-# （WorkBuddy 派生的进程读不到 macOS 钥匙串里的登录凭证，只能用 API Key 通道）
+# 本机凭证与系统文件，不进远程
 .env.local
 .env
 .env.*
-
-# macOS
 .DS_Store
