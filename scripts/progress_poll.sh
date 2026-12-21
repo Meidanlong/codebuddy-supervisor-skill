@@ -19,7 +19,7 @@
 #   停滞一行:        [<task-id>] STALE=<秒> state=<state>
 #   超时一行:        TIMEOUT=<秒>
 #
-# 退出码: 0 = 捞到新事件或到达终态（或 --once 完成）；2 = 超时；3 = 停滞
+# 退出码: 0 = 捞到新事件或到达终态（或 --once 完成）；2 = 超时；3 = 停滞；4 = 没有任何任务
 #
 # 说明: 标记 read 与写回是原子的（临时文件 + rename）；文件不存在或 JSON 不完整时静默等待。
 set -u
@@ -55,6 +55,14 @@ def targets(args):
     for d in args.dir:
         files += sorted(glob.glob(os.path.join(d, "*", "progress.json")))
     return files
+
+
+def has_task_dirs(args):
+    """--dir 下已经建了任务目录（哪怕 progress.json 还没落盘）。"""
+    for d in args.dir:
+        if os.path.isdir(d) and any(os.path.isdir(x) for x in glob.glob(os.path.join(d, "*"))):
+            return True
+    return False
 
 
 def load(path):
@@ -114,6 +122,9 @@ def main():
 
     while True:
         files = targets(a)
+        if not files and not a.file and not has_task_dirs(a):
+            print("NO_TASK dir=%s" % ",".join(a.dir), flush=True)
+            return 4
         got = False
         terminal = False
         for path in files:

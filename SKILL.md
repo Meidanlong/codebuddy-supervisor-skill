@@ -228,6 +228,6 @@ scripts/progress_poll.sh --once
 
 * 输出每条未读事件一行：`[{task-id}] [HH:MM:SS] [session] [type] message`（有 `log_path` 附 `log=...`）；立即标 `read=true` 原子写回。
 
-* 有未读事件即输出并返回（退出码 0）；任一任务到终态输出 `[{task-id}] STATE=...` 返回 0；超时 2；`--stale` 秒无新事件输出 `STALE=` 返回 3。
+* 有未读事件即输出并返回（退出码 0）；任一任务到终态输出 `[{task-id}] STATE=...` 返回 0；超时 2；`--stale` 秒无新事件输出 `STALE=` 返回 3；当前目录下没有任何任务（无 `.cbs` 目录或无任务子目录）输出 `NO_TASK` 返回 4。
 
 * 参数：`--file` / `--dir`（都不给默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（默认 900，0 不限）、`--stale`（默认 300，0 关闭）、`--once`。
