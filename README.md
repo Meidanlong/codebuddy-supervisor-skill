@@ -21,6 +21,6 @@ scripts/progress_poll.sh --timeout 600
 
 ## 依赖
 
-- `bash`、`python3`（轮询脚本内部用），macOS 自带。
+- `bash`、`python3`（轮询脚本内部用）。
 - 执行引擎之一：`codebuddy` CLI（需终端先 `/login`）或 `claude` CLI。
 - node 用 nvm 安装，启动前把它的 bin 前置到 PATH。
