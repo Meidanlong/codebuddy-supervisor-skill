@@ -22,7 +22,7 @@ description: Router–Worker 路由协作 skill。豆包是 Router：对齐需�
 1. **Router 拆步、串行派，只做轻量路由**：一次只派一步，上一步验收通过才派下一步；单步预估 ≤10 分钟，硬上限 15（见第 11 节）。Router 只做需求对齐、拆步、派发、轮询、转发一句话、按摘要验收；禁止 Router 读整篇技能/SKILL、整篇飞书/设计文档、通读长日志，禁止在主会话跑全文回读、关键字统计、大文件解析、长校验；模板抓取、文档读取编写、回读校验、关键字计数、测试构建等重逻辑全部交 Worker，任务描述一次写全硬约束减少返工。Router 只读门禁需要的 progress 事件、Worker summary 短行、小 evidence JSON 的少量字段；参考文档（steps/模板/SKILL 正文）由 Worker 读；单次工具输出进上下文前先过滤截断（详见第 8 节）。
 2. **Worker 内部并行归 Worker**：Router 只划「本轮禁止并发修改/不能碰的路径或范围」，不指定子 Worker 数量、不切子任务；Worker 内部自行决定并发，但必须由主 Worker 统一写同一个 `progress.json`，子 Worker 不得直写。Worker summary 必须回传关键结果：产物、revision、模板章节覆盖清单、关键字计数、退出码、evidence 路径（不适用填 N/A）；Router 只消费 progress 事件、短 summary、evidence 小 JSON，异常才按需读日志片段。
 3. **一个任务一个状态文件**：`.cbs/{task-id}/progress.json`。
-4. **等待靠脚本、进度必须打屏**：用 `--timeout` 阻塞，禁止 `sleep` 空转；脚本输出要抄进当轮回复正文，用户才看得见。
+4. **等待靠脚本、进度必须打屏**：用 `--final-only --timeout <min(剩余,290)>` 阻塞到终态 / 停滞 / 超时，禁止 `sleep` 空转、禁止拆成短轮询；脚本输出要抄进当轮回复正文，用户才看得见。
 5. **子 Worker 不直连 Router**：只向主 Worker 汇报，由主 Worker 统一写状态文件。
 
 ## 2. 任务目录（相对当前目录）
