@@ -191,3 +191,13 @@ scripts/progress_poll.sh --once
 - Router（豆包）：优先用豆包连接器 `openviking` 的 MCP 工具；不可用时用 Bash 调 ov CLI 绝对路径 `/Users/meidanlong/.nvm/versions/node/v22.22.0/bin/ov`（如 `ov find`/`ov ls`）。开工前按需检索 `memories/preferences` 与 `resources`；任务结束把确认过的用户偏好写入 `viking://user/default/memories/preferences/`。
 - Worker（CodeBuddy / Claude Code）：两端均通过 MCP `openviking`（`http://127.0.0.1:1933/mcp`）存取。开工前检索 `viking://user/default/memories/experiences/` 与 `viking://resources/`；完成后把可复用经验写入 `viking://user/default/memories/experiences/`，共享资料放 `viking://resources/`。
 - 只写已确认、可复用的内容，不写敏感凭据或临时调试数据；写入前先查重，避免重复条目。
+
+### Router 收尾异步沉淀
+
+Router 在最终回复前，用 3-5 行压缩本次已确认、可复用的信息（用户偏好、决策结论、踩坑经验）；不写凭据/临时状态/一次性内容；执行 `scripts/ov_memory_async.sh "<digest>"` 后立即返回，不等待；无有价值内容可跳过；写入失败只落日志，不阻塞回复；同一 digest 不重复写。
+
+OpenViking 服务端队列会异步做记忆抽取入库（实测 `ov add-memory` 立即返回，约数秒后可在 `memories` 中检索到），所以不需要主进程同步等待。
+
+### Worker 收尾
+
+Worker 在 summary 前如产生可复用经验，也通过自己的 `openviking` MCP 或 `ov add-memory` 写入 `viking://user/default/memories/experiences/`，不阻塞主流程；只写已确认内容。
