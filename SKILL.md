@@ -30,6 +30,7 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 
 - 任务根 = `./.cbs/`，一任务一目录：`./.cbs/{task-id}/`，内含 `progress.json`、`task.log`、`task.err`、`task.done`。
 - `{task-id}` 由 Router 派发时生成：`$(date +%Y%m%d-%H%M%S)-{slug}`（如 `20261221-113500-fix-login`）。它是单次任务级的、每次唯一；`--session-id`（业务方向名）是跨任务复用的，两者别混。
+- `--session-id` 由 Router 定：取业务方向名（如 `pet-video`），不带时间戳、不等于 `{task-id}`。复用还是新起也由 Router 定：打回同一步重跑 → 复用（Worker 要记得刚改了什么）；同方向连续步 → 复用（省重新读代码）；换到无关模块或该 session 历史已很长 → 换新名。同一任务内不中途改名。
 - 任务描述里给**绝对路径** `$PWD/.cbs/{task-id}/progress.json`，Worker 只写这一个文件。
 - 多任务并行各写各的 `progress.json`；同一仓库同时改代码先用 `git worktree` 隔离目录；只读任务或不同子项目可直接并行。
 - 一次轮询全部任务：`progress_poll.sh --dir "$PWD/.cbs"`，输出带 `[{task-id}]` 前缀。
@@ -82,10 +83,11 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 Bash 工具 `run_in_background: true` 启动。Worker 唯一引擎是 CodeBuddy。`{...}` 是占位符，提交前替换。
 
 ```bash
-# 1. 生成任务目录
+# 1. 生成任务目录，并记下本步截止时刻（超时的单一事实源）
 TASK_ID="$(date +%Y%m%d-%H%M%S)-{slug}"
 DIR="$PWD/.cbs/$TASK_ID"
 mkdir -p "$DIR"
+DEADLINE=$(( $(date +%s) + {本步超时秒数} ))
 
 # 2. 选档（详见第 10 节）：默认取倍率最低档；已限额的档用 --exclude 跳过，没有就删掉该参数
 MODEL="$(scripts/best_model.sh --exclude "{已限额的档，逗号分隔}" | awk '{print $1}')"
@@ -118,15 +120,15 @@ echo "rc=$?" >"$DIR/task.done"
 2. **Router 提约束**：从原话轻量提取关键约束与必须覆盖的测试点，不重写需求。
 3. **Router 判歧义**：有关键歧义就向用户澄清，没有就往下走。
 4. **Router 拆步**：切成有序步骤，一步一个可独立验收的产出，按依赖排先后；单步预估 ≤10 分钟（硬 15），超了再切；给每步标超时秒数（默认 300 / 600 / 900，见 11.2）。步骤清单只在 Router 手里，不发给 Worker。
-5. **Router 派第 N 步**：先跑 `best_model.sh` 选档（限额档用 `--exclude`，用户点名用点名档），再按第 4 节建目录、拼契约；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动。没选档不派发，一次只派一步。
+5. **Router 派第 N 步**：先跑 `best_model.sh` 选档（限额档用 `--exclude`，用户点名用点名档），再按第 4 节建目录、记截止时刻 `DEADLINE`、拼契约；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，**立刻打屏「第 N 步已派出，上限 X 分钟」**。没选档不派发，一次只派一步。
 6. **主 Worker 出方案**：本步实现方案 + 测试点清单 + 内部打算（单 / 多 session）+ 风险，只回结论，不贴代码不长篇解释。
 7. **Router 审方案**：对照原话和步骤清单查偏离与漏项，测试点是否覆盖正常 / 异常 / 边界，并发边界是否合理。结论：同意 / 有条件同意 / 需要修改。只指缺口，不重新设计；同一问题最多往返一次，仍不一致交用户。
 8. **主 Worker 初始化状态**：建（或续写）`progress.json`，写首条 `phase` 事件，`read=false`。
 9. **主 Worker 决定并发**：强依赖串行；模块边界清楚、接口稳、可独立测试则并发。派几个、怎么切由它定，Router 不指定数量、不写子 Worker 的 prompt。
 10. **子 Worker 汇报**：完成子任务后向主 Worker 报一句话。
 11. **主 Worker 汇总写入**：把子 Worker 进度和自身阶段进展追加进 `events`（`read=false`），必要时更新 `state` / `phase` / `updated_at`。
-12. **Router 轮询**：`progress_poll.sh --timeout <本步超时秒数>`，捞 `read=false` 事件按时间升序输出并立即标已读，有事件或到终态即返回。禁止 `sleep N` 空转。
-13. **Router 打屏**：把事件原样写进当轮回复正文，不总结不扩展，多条按时间合并成一两句；普通进度不读日志。脚本输出只在工具结果里，不抄进正文等于没打屏；拿到就必须打屏，不许静默接着调下一个工具。
+12. **Router 阻塞等**：`progress_poll.sh --final-only --timeout <剩余秒数>`，一次阻塞到终态 / 停滞 / 超时，中途有事件也不返回。`--timeout` 传**剩余时间**（`DEADLINE` − 现在），不是每次都重新计满，否则一步会被等成两倍。禁止 `sleep N` 空转。
+13. **Router 打屏**：把这一轮拿到的事件按时间戳列成时间线写进当轮回复正文（用时、每步做了什么、结果），不重新总结、不改写原话；普通进度不读日志。脚本输出只在工具结果里，不抄进正文等于没打屏；拿到就必须打屏，不许静默接着调下一个工具。
 14. **Worker 实现与测试**：失败自行定位修复，关键结论继续写入 `progress.json`。
 15. **主 Worker 收尾本步**：追加 summary 事件，`state` 置 `success` 或 `failed`，附日志路径。
 16. **Router 收结果**：读到终态（或 `STALE` / `TIMEOUT`）判清成功、失败还是卡住。
@@ -168,14 +170,15 @@ echo "rc=$?" >"$DIR/task.done"
 ## 9. 轮询脚本
 
 ```bash
-scripts/progress_poll.sh --timeout 600 --stale 300          # 盯 .cbs 下全部任务
-scripts/progress_poll.sh --file "$PWD/.cbs/{task-id}/progress.json" --timeout 600
-scripts/progress_poll.sh --once                              # 只捞一次，立即退出
+scripts/progress_poll.sh --final-only --timeout 600 --stale 300   # 每步的标准用法
+scripts/progress_poll.sh --file "$PWD/.cbs/{task-id}/progress.json" --final-only --timeout 600
+scripts/progress_poll.sh --once                                    # 只捞一次，立即退出
 ```
 
 - 输出：每条未读事件一行 `[{task-id}] [HH:MM:SS] [session] [type] message`，有日志附 `log=...`；捞到即原子标 `read=true` 写回。
-- 返回码：0 = 捞到事件或到达终态（终态另起一行 `[{task-id}] STATE=...`）；2 = 超时（`TIMEOUT=秒`）；3 = 停滞（`[{task-id}] STALE=秒 state=...`）；4 = 目录下没有任何任务（`NO_TASK`）。
-- 参数：`--file` / `--dir`（默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（默认 900，0 不限）、`--stale`（默认 300，0 关闭）、`--once`。
+- 返回码：0 = 拿到事件或到达终态（终态另起一行 `[{task-id}] STATE=...`）；2 = 超时（`TIMEOUT=秒`，**同时带出期间所有事件**）；3 = 停滞（`[{task-id}] STALE=秒 state=...`，同样带事件）；4 = 目录下没有任何任务（`NO_TASK`）。
+- 参数：`--file` / `--dir`（默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（默认 900，0 不限）、`--stale`（默认 300，0 关闭）、`--once`、`--final-only`。
+- **`--final-only`（每步标准用法）**：一直等到终态、停滞或超时，中途有事件也不返回、不标已读；返回时一次性捞出全部未读事件。每步只醒一次，18 步只需 36 轮。不加这个参数就是老行为（有事件立刻返回）。
 - **打屏义务**：脚本只写 stdout，落在 Router 的工具结果里，用户界面看不到。Router 必须把原文抄进当轮回复正文。没抄 = 用户侧空白，跟脚本是否执行无关。
 - **等待方式**：要等就用 `--timeout` 阻塞，不要 `sleep 120` 再 poll，那是多空转一轮。
 
@@ -216,7 +219,7 @@ CB_MODEL_EXCLUDE="a,b" scripts/best_model.sh           # 环境变量等价写�
 | 单模块改动 + 自测 | ≤10 分钟 | 600 |
 | 跑完整测试 / 构建 / 迁移脚本 | ≤15 分钟 | 900 |
 
-- 秒数写两处：任务描述里的"本步超时 X 秒"，和 `progress_poll.sh --timeout X`。
+- 秒数写两处：任务描述里的"本步超时 X 秒"，和 `progress_poll.sh --timeout X`。首次调用 X = 本步超时；中途返回后再调，传**剩余秒数** `$((DEADLINE - $(date +%s)))`，否则一步会被等成两倍。
 - 真长任务（视频生成、批量转码、镜像构建）不塞进 15 分钟：拆成"提交任务 → 查结果"两步，第二步给长超时。
 
 ### 11.3 任务描述模板
