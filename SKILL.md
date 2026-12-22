@@ -182,3 +182,12 @@ scripts/progress_poll.sh --once
 | 工作目录 | 以 Router 当前工作目录为准；真实任务不在 `/tmp` 下跑 |
 
 以上是本机实测值；换机器时按「10. 运行环境」整表更新即可，其余章节不用改。
+
+## 12. OpenViking 记忆协同
+
+一句话：**三端共用同一 OpenViking 记忆库，开工先查、收尾再写。**
+
+- 服务：LaunchAgent `com.openviking.server` 常驻 `127.0.0.1:1933`，MCP 端点 `http://127.0.0.1:1933/mcp`，本机开发模式无鉴权。
+- Router（豆包）：优先用豆包连接器 `openviking` 的 MCP 工具；不可用时用 Bash 调 ov CLI 绝对路径 `/Users/meidanlong/.nvm/versions/node/v22.22.0/bin/ov`（如 `ov find`/`ov ls`）。开工前按需检索 `memories/preferences` 与 `resources`；任务结束把确认过的用户偏好写入 `viking://user/default/memories/preferences/`。
+- Worker（CodeBuddy / Claude Code）：两端均通过 MCP `openviking`（`http://127.0.0.1:1933/mcp`）存取。开工前检索 `viking://user/default/memories/experiences/` 与 `viking://resources/`；完成后把可复用经验写入 `viking://user/default/memories/experiences/`，共享资料放 `viking://resources/`。
+- 只写已确认、可复用的内容，不写敏感凭据或临时调试数据；写入前先查重，避免重复条目。
