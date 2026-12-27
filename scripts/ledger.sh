@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 用法:
-  ledger.sh start --task <task-id> --model <id> --rate <x0.03> --session <sid>
+  ledger.sh start --task <task-id> --model <id> --rate <倍率> --session <sid>
   ledger.sh end   --task <task-id> --result <success|failed|timeout> --note "<一句话>"
 EOF
   exit 2
