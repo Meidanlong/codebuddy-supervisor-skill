@@ -13,14 +13,14 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 | **主 Worker** | CodeBuddy 主 session | 出方案、列测试点、决定并发并派子 Worker、汇总进度、统一写状态文件、实现与测试、写最终结论 | 让子 Worker 绕过自己直接对接 Router |
 | **子 Worker** | 主 Worker 派生的 session | 执行独立子任务，向主 Worker 汇报一句话 | 写状态文件；直接回复 Router 或用户 |
 | **轮询脚本** | `scripts/progress_poll.sh` | 读状态文件、捞未读事件、按时间排序、原子标已读、检测终态 | 理解与总结 |
-| **选档脚本** | `scripts/best_model.sh` | 实时白名单 + 本地倍率表，输出倍率最低的档 | 判断模型能力、记历史选择 |
+| **选档脚本** | `scripts/best_model.sh` | 实时白名单 + 本地倍率表，输出单价最低的可用档（倍率最低） | 判断模型能力、记历史选择 |
 | 用户 | — | 发原始需求；歧义、分歧、连续失败时做最终判断 | 定时追问进度——进度由 Router 轮询、打屏、汇报 |
 
 ### 1.1 五条铁律
 
 后面各节都是这五条的展开，冲突时以本节为准。
 
-1. **Router 拆步、串行派**：一次只派一步，上一步验收通过才派下一步；单步预估 ≤10 分钟，硬上限 15（见第 11 节）。
+1. **Router 拆步、串行派**：一次只派一步，上一步验收通过才派下一步；单步预估 ≤10 分钟，硬上限 15（见第 12 节）。
 2. **Worker 内部并行归 Worker**：Router 只划"哪些文件不能并行改"的边界，不指定 session 数和切法。
 3. **一个任务一个状态文件**：`.cbs/{task-id}/progress.json`。
 4. **等待靠脚本、进度必须打屏**：用 `--final-only --timeout <min(剩余,290)>` 阻塞到终态 / 停滞 / 超时，禁止 `sleep` 空转、禁止拆成短轮询；脚本输出要抄进当轮回复正文，用户才看得见。
@@ -32,7 +32,9 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 - `{task-id}` 由 Router 派发时生成：`$(date +%Y%m%d-%H%M%S)-{slug}`（如 `20261221-113500-fix-login`）。它是单次任务级的、每次唯一；`--session-id`（业务方向名）是跨任务复用的，两者别混。
 - `--session-id` 由 Router 定：取业务方向名（如 `pet-video`），不带时间戳、不等于 `{task-id}`。复用还是新起也由 Router 定：打回同一步重跑 → 复用（Worker 要记得刚改了什么）；同方向连续步 → 复用（省重新读代码）；换到无关模块或该 session 历史已很长 → 换新名。同一任务内不中途改名。
 - 任务描述里给**绝对路径** `$PWD/.cbs/{task-id}/progress.json`，Worker 只写这一个文件。
-- 多任务并行各写各的 `progress.json`；同一仓库同时改代码先用 `git worktree` 隔离目录；只读任务或不同子项目可直接并行。
+- 任务目录里另放 `handoff.md`：每步收尾写（覆盖写、≤40 行），给下一个 session 读；固定六段契约见第 4 节。
+- `../.cbs/ledger.tsv`（实际路径 `$PWD/.cbs/ledger.tsv`）：所有任务共用一份派发账本，由 `scripts/ledger.sh start|end` 追加一行 TSV（8 列：时间、task-id、阶段、模型、倍率、session、结果、一句话），用法见第 4 节。
+- 多任务并行各写各的 `progress.json` 和 `handoff.md`；同一仓库同时改代码先用 `git worktree` 隔离目录；只读任务或不同子项目可直接并行。
 - 一次轮询全部任务：`progress_poll.sh --dir "$PWD/.cbs"`，输出带 `[{task-id}]` 前缀。
 
 ## 3. 状态文件契约
@@ -78,7 +80,48 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 2. 事件只放一句话结论；完整测试输出和堆栈写独立文件，JSON 只留 `log_path`。
 3. 高频内部过程不写，只记阶段切换、子任务完成、测试数量变化、失败、结束。
 
-## 4. 启动命令（Router 执行）
+## 4. 任务交接（HANDOFF）
+
+`progress.json` 是运行时事件流，`task.log` / `task.err` / `task.done` 是日志与退出码，都不足以让下一个 session 低成本接手。每步结束再补两样：`handoff.md`（给下一个 session 读）与 `ledger.tsv`（跨任务派发账本）。
+
+### 4.1 触发时机与写法
+
+- 每步 `state` 置 `success` / `failed` **前**，主 Worker 必须写本任务目录下的 `handoff.md`。
+- **覆盖写，不是追加**；**≤40 行**；只写结论与路径，禁止贴代码、禁止复制整段日志。
+- 固定六段，缺一不可；段内无内容写「无」，不许删段：
+
+| 段 | 内容 |
+|---|---|
+| `## 仓库` | 绝对路径 / worktree / 分支 / HEAD |
+| `## 改动` | 只列被动过的文件：路径 + 一句话，禁止贴代码 |
+| `## 口径` | 本步确认的规则 + 依据链接 |
+| `## 否掉` | 试过但否决的方案及原因 |
+| `## 下一步` | 要做什么 + 禁止碰的目录 |
+| `## 验证` | 一条命令 + 期望输出 |
+
+### 4.2 开工前置三句（写进任务描述模板，见 12.3）
+
+1. 开工先读本任务目录的 `handoff.md`，只按它列出的路径打开文件；
+2. 禁止全仓 `grep -r`、禁止大范围 `git log` 考古；
+3. `handoff.md` 缺项就在 `progress.json` 写一条 `type=error` 事件说明缺什么，不要自己补。
+
+### 4.3 成本对照
+
+一次冷启动读全仓 ≈ 几十万 token（按 x0.03 倍率估算，一次约十几积分）；读一份 `handoff.md` ≈ 2k token（约 0.06 积分）。同一仓库被多次付费派发重复冷启动读全仓是主要浪费，交接文件就是把「重读全仓」换成「读一份交接」。
+
+### 4.4 派发账本（ledger.sh）
+
+`$PWD/.cbs/ledger.tsv` 所有任务共用一份，一行一次派发阶段，TSV 字段固定 8 列：时间、task-id、阶段(start/end)、模型、倍率、session、结果、一句话。`.cbs` 目录不存在时脚本自动创建；字段里的 tab 或换行会被替换成空格。
+
+```bash
+scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "x0.03" --session "{业务方向名}"
+scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验收通过"
+```
+
+- Router 派发成功、拿到 task-id / 模型 / 倍率 / session 后立即 `start`；读到终态或判超时后 `end`（`--result` 取 `success` / `failed` / `timeout`）。
+- 账本只记派发与结果，不替代 `progress.json` 的运行时事件流。
+
+## 5. 启动命令（Router 执行）
 
 Bash 工具 `run_in_background: true` 启动。Worker 唯一引擎是 CodeBuddy。`{...}` 是占位符，提交前替换。
 
@@ -89,11 +132,14 @@ DIR="$PWD/.cbs/$TASK_ID"
 mkdir -p "$DIR"
 DEADLINE=$(( $(date +%s) + {本步超时秒数} ))
 
-# 2. 选档（详见第 10 节）：默认取倍率最低档；已限额的档用 --exclude 跳过，没有就删掉该参数
-MODEL="$(scripts/best_model.sh --exclude "{已限额的档，逗号分隔}" | awk '{print $1}')"
+# 2. 选档（详见第 11 节）：默认取单价最低的可用档；已限额的档用 --exclude 跳过，没有就删掉该参数
+MODEL_LINE="$(scripts/best_model.sh --exclude "{已限额的档，逗号分隔}")"
+MODEL="$(printf '%s' "$MODEL_LINE" | awk '{print $1}')"
+RATE="$(printf '%s' "$MODEL_LINE" | awk '{print $2}')"
 
-# 3. 启动
-codebuddy -p "{任务描述 + 4.1 进度契约，状态文件路径写 $DIR/progress.json}" \
+# 3. 记账（详见 4.4）并启动
+scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"
+codebuddy -p "{任务描述 + 5.1 进度契约，状态文件路径写 $DIR/progress.json}" \
   --model "$MODEL" \
   --port 0 --autocompact auto --dangerously-skip-permissions --output-format text \
   --session-id {业务方向名} >"$DIR/task.log" 2>"$DIR/task.err"
@@ -102,9 +148,13 @@ echo "rc=$?" >"$DIR/task.done"
 
 重派前先 `codebuddy ps` 确认上一跑已停，没停就 `codebuddy kill`，否则同目录双写。
 
-### 4.1 进度契约（拼在任务描述末尾，路径填绝对路径）
+**派发打屏（写死）**：每次派发必须在回复正文打一行，含 `task-id`、模型名、倍率、`session-id`、预计时长，例如：
 
-`{DIR}` / `{task-id}` 实际替换成第 4 节算出的 `$DIR` 和 `$TASK_ID`，Worker 只认写进去的绝对路径。
+`第 N 步已派出 | task-id=20261227-084621-handoff-contract | model=hy4flash-free | rate=x0.00 | session-id=pet-video | 预计时长 5 分钟`
+
+### 5.1 进度契约（拼在任务描述末尾，路径填绝对路径）
+
+`{DIR}` / `{task-id}` 实际替换成第 5 节算出的 `$DIR` 和 `$TASK_ID`，Worker 只认写进去的绝对路径。
 
 ```
 进度契约（必须遵守）：在 {DIR}/progress.json 维护唯一状态文件：
@@ -114,28 +164,28 @@ echo "rc=$?" >"$DIR/task.done"
 3. 高频内部动作不写；结束追加 summary 事件，state 置 success 或 failed。
 ```
 
-## 5. 工作流（18 步）
+## 6. 工作流（18 步）
 
 1. **用户 → Router**：收到原始需求，Router 原话完整保留。
 2. **Router 提约束**：从原话轻量提取关键约束与必须覆盖的测试点，不重写需求。
 3. **Router 判歧义**：有关键歧义就向用户澄清，没有就往下走。
-4. **Router 拆步**：切成有序步骤，一步一个可独立验收的产出，按依赖排先后；单步预估 ≤10 分钟（硬 15），超了再切；给每步标超时秒数（默认 300 / 600 / 900，见 11.2）。步骤清单只在 Router 手里，不发给 Worker。
-5. **Router 派第 N 步**：先跑 `best_model.sh` 选档（限额档用 `--exclude`，用户点名用点名档），再按第 4 节建目录、记截止时刻 `DEADLINE`、拼契约；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，**立刻打屏「第 N 步已派出，上限 X 分钟」**。没选档不派发，一次只派一步。
+4. **Router 拆步**：切成有序步骤，一步一个可独立验收的产出，按依赖排先后；单步预估 ≤10 分钟（硬 15），超了再切；给每步标超时秒数（默认 300 / 600 / 900，见 12.2）。步骤清单只在 Router 手里，不发给 Worker。
+5. **Router 派第 N 步**：先跑 `best_model.sh` 选档（限额档用 `--exclude`，用户点名用点名档），再按第 5 节建目录、记截止时刻 `DEADLINE`、拼契约（含 12.3 开工前置三句）；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，跑 `ledger.sh start` 记入账本，**立刻在回复正文打一行派发信息**（`task-id`、模型名、倍率、`session-id`、预计时长，见第 5 节）。没选档不派发，一次只派一步。
 6. **主 Worker 出方案**：本步实现方案 + 测试点清单 + 内部打算（单 / 多 session）+ 风险，只回结论，不贴代码不长篇解释。
 7. **Router 审方案**：对照原话和步骤清单查偏离与漏项，测试点是否覆盖正常 / 异常 / 边界，并发边界是否合理。结论：同意 / 有条件同意 / 需要修改。只指缺口，不重新设计；同一问题最多往返一次，仍不一致交用户。
 8. **主 Worker 初始化状态**：建（或续写）`progress.json`，写首条 `phase` 事件，`read=false`。
 9. **主 Worker 决定并发**：强依赖串行；模块边界清楚、接口稳、可独立测试则并发。派几个、怎么切由它定，Router 不指定数量、不写子 Worker 的 prompt。
 10. **子 Worker 汇报**：完成子任务后向主 Worker 报一句话。
 11. **主 Worker 汇总写入**：把子 Worker 进度和自身阶段进展追加进 `events`（`read=false`），必要时更新 `state` / `phase` / `updated_at`。
-12. **Router 阻塞等**：`progress_poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout，中途有事件也不返回、不标已读。**单次最多 290 秒**（Bash 工具调用上限 300 秒），所以 600 / 900 秒的步骤要连续调 2~4 次，每次传剩余秒数 `$((DEADLINE - $(date +%s)))`，累计到 `DEADLINE` 按 11.4 处置。禁止短 timeout 反复空轮询，禁止 `sleep N` 空转。
+12. **Router 阻塞等**：`progress_poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout，中途有事件也不返回、不标已读。**单次最多 290 秒**（Bash 工具调用上限 300 秒），所以 600 / 900 秒的步骤要连续调 2~4 次，每次传剩余秒数 `$((DEADLINE - $(date +%s)))`，累计到 `DEADLINE` 按 12.4 处置。禁止短 timeout 反复空轮询，禁止 `sleep N` 空转。
 13. **Router 打屏**：把这一轮拿到的事件按时间戳列成时间线写进当轮回复正文（用时、每步做了什么、结果），不重新总结、不改写原话；普通进度不读日志。脚本输出只在工具结果里，不抄进正文等于没打屏；拿到就必须打屏，不许静默接着调下一个工具。
 14. **Worker 实现与测试**：失败自行定位修复，关键结论继续写入 `progress.json`。
-15. **主 Worker 收尾本步**：追加 summary 事件，`state` 置 `success` 或 `failed`，附日志路径。
-16. **Router 收结果**：读到终态（或 `STALE` / `TIMEOUT`）判清成功、失败还是卡住。
-17. **Router 验收本步**：通过 → 回第 5 步派下一步；不通过 → 打回同一步，缺口一次说透；超时或停滞 → 让 Worker 缩小范围或再切细，不整任务重派。全部步骤通过才算任务结束。
+15. **主 Worker 收尾本步**：先覆盖写 `handoff.md`（≤40 行、固定六段，见 4.1），再追加 summary 事件，`state` 置 `success` 或 `failed`，附日志路径。
+16. **Router 收结果**：读到终态（或 `STALE` / `TIMEOUT`）判清成功、失败还是卡住，跑 `ledger.sh end --task "$TASK_ID" --result <success|failed|timeout> --note "<一句话>"` 记入账本。
+17. **Router 验收本步**：通过 → 回本流程第 5 步派下一步；不通过 → 打回同一步，缺口一次说透；超时或停滞 → 让 Worker 缩小范围或再切细，不整任务重派。全部步骤通过才算任务结束。
 18. **Router 收尾**：成功概括完成内容；失败说明失败点与日志路径；证据不足要求补证；需求歧义再澄清；停滞或事件矛盾读相关日志片段复核。正常通过不逐条核对测试。
 
-## 6. 异常处理
+## 7. 异常处理
 
 | 异常 | 谁 | 处理 |
 |---|---|---|
@@ -151,13 +201,13 @@ echo "rc=$?" >"$DIR/task.done"
 | 多写者冲突 | Worker | 主 Worker 统一写；必须多写时加文件锁，锁只覆盖读 → 追加 / 标记 → 写回 |
 | 进程已结束但未到终态 | Router | 兜底以 `task.done` 的 `rc=` 和 `task.log` 尾部为准 |
 
-## 7. 人工介入边界
+## 8. 人工介入边界
 
 只有四种情况找用户：需求歧义需澄清、方案或判断持续分歧、连续失败无法自修复、最终结果需确认。
 
 进度不用用户追问：Router 轮询脚本捞事件，把结果打屏汇报给用户，其余由 Worker 自动推进。
 
-## 8. Token 控制
+## 9. Token 控制
 
 | 行为 | 谁 | token 影响 | 做法 |
 |---|---|---|---|
@@ -167,7 +217,7 @@ echo "rc=$?" >"$DIR/task.done"
 | 读完整日志 | Router | 较高 | 仅失败、停滞、矛盾、结束时读片段 |
 | 反复理解上下文 | Router | 较高 | 靠 `progress.json` 已确认结论复用 |
 
-## 9. 轮询脚本
+## 10. 轮询脚本
 
 ```bash
 scripts/progress_poll.sh --final-only --timeout 600 --stale 300   # 每步的标准用法
@@ -182,7 +232,9 @@ scripts/progress_poll.sh --once                                    # 只捞一�
 - **打屏义务**：脚本只写 stdout，落在 Router 的工具结果里，用户界面看不到。Router 必须把原文抄进当轮回复正文。没抄 = 用户侧空白，跟脚本是否执行无关。
 - **等待方式**：要等就用 `--timeout` 阻塞，不要 `sleep 120` 再 poll，那是多空转一轮。
 
-## 10. 选档脚本
+## 11. 选档脚本
+
+**术语口径**：`best_model.sh` 选的是「**当前可用的最低单价档（倍率最低）**」，不是综合最优档；倍率只代表计费成本、不代表能力，对外汇报统一用「单价最低的可用档」这个词，禁止把它表述成能力或性价比最优。
 
 派发前必跑，决定 `--model` 用哪档。不跑就用 codebuddy 默认档（倍率 x2.00，最贵）。
 
@@ -198,20 +250,21 @@ CB_MODEL_EXCLUDE="a,b" scripts/best_model.sh           # 环境变量等价写�
 - 排序：剔除黑名单 → 倍率升序 → 同倍率按 CLI 原顺序 → 读不到倍率的排最后。
 - 接进派发：`MODEL="$(scripts/best_model.sh | awk '{print $1}')"`，再 `--model "$MODEL"`。
 - 退出码：0 正常；1 取不到实时白名单（不回退缓存，直接停）；2 参数错误；3 黑名单把候选剔光（不派发，告知用户等额度重置）。
-- 用户点名以点名为准；倍率只代表计费成本、不代表能力，任务吃力时用 `--top` 往上挑。
+- 用户点名以点名为准；任务吃力时用 `--top` 往上挑。
+- **派发打屏（写死）**：每次派发必须在回复正文打一行，含 `task-id`、模型名、倍率、`session-id`、预计时长（格式见第 5 节），并跑 `ledger.sh start` 记入账本（见 4.4）。
 
-## 11. 步骤拆分与超时
+## 12. 步骤拆分与超时
 
 一句话：**Router 拆步、定超时、串行派；主 Worker 管内部并行。**
 
-### 11.1 怎么拆
+### 12.1 怎么拆
 
 - 一步 = 一个可独立验收的产出（编译通过、测试通过、改动可见），不是"一个文件"，也不是"一个想法"。
 - 按依赖排先后，后一步用前一步的产物；写集重叠的步骤必须串行。
 - 单步预估 ≤10 分钟，硬上限 15。估不准就按"最小可验证切片"切，切完还大就再切。
 - 步骤清单只存在 Router 对话里，不进 `progress.json`，不整串发给 Worker。
 
-### 11.2 超时怎么定
+### 12.2 超时怎么定
 
 | 步骤类型 | 预估 | `--timeout` |
 |---|---|---|
@@ -219,19 +272,23 @@ CB_MODEL_EXCLUDE="a,b" scripts/best_model.sh           # 环境变量等价写�
 | 单模块改动 + 自测 | ≤10 分钟 | 600 |
 | 跑完整测试 / 构建 / 迁移脚本 | ≤15 分钟 | 900 |
 
-- 秒数口径：任务描述里的「本步超时 X 秒」是本步墙钟上限；`progress_poll.sh` 单次 `--timeout` 取 `min(剩余本步超时, 290)`（Bash 工具上限内最大值），多次阻塞累计到 `DEADLINE` 按 11.4 处置。
+- 秒数口径：任务描述里的「本步超时 X 秒」是本步墙钟上限；`progress_poll.sh` 单次 `--timeout` 取 `min(剩余本步超时, 290)`（Bash 工具上限内最大值），多次阻塞累计到 `DEADLINE` 按 12.4 处置。
 - 真长任务（视频生成、批量转码、镜像构建）不塞进 15 分钟：拆成"提交任务 → 查结果"两步，第二步给长超时。
 
-### 11.3 任务描述模板
+### 12.3 任务描述模板
 
 ```
 本次只做第 {N} 步：{这一步要达成的产出}
 本步超时 {X} 秒。
-不要动其它步骤；做完写 summary 事件并把 state 置 success/failed。
-{进度契约，见 4.1}
+开工前置三句（见 4.2）：
+1. 开工先读本任务目录的 handoff.md，只按它列出的路径打开文件；
+2. 禁止全仓 grep -r、禁止大范围 git log 考古；
+3. handoff.md 缺项就在 progress.json 写一条 type=error 事件说明缺什么，不要自己补。
+不要动其它步骤；state 置 success/failed 前必须覆盖写 handoff.md（≤40 行，六段见 4.1），再追加 summary 事件并把 state 置 success/failed。
+{进度契约，见 5.1}
 ```
 
-### 11.4 超时或停滞时
+### 12.4 超时或停滞时
 
 - `TIMEOUT`（退出码 2）/ `STALE`（退出码 3）先读 `progress.json` 和日志尾部判卡点，**再查上一跑进程死没死**（`codebuddy ps`，或按 `task-id` 找进程）。
 - 还活着：二选一 —— 延长一轮（最多再等一个超时周期），或 `codebuddy kill <id>`（`task.log` / `task.err` 留作证据）。**确认上一跑停了才允许重派**，否则同目录双写、状态互相覆盖。
