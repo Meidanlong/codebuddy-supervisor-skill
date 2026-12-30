@@ -82,12 +82,14 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 | `message` | 一句话结论，供 Router 直接转发 |
 | `read` | 是否已被轮询脚本捞取 |
 | `log_path` | 完整日志 / 证据路径，无则留空 |
+| `evidence` | 可选对象，**summary 事件必填**，Router 靠它机读验收：`{"artifacts":["产物路径"],"revision":"<commit 或文件 sha>","exit_code":0,"fail_items":[],"usage":{"input":N,"output":N,"cache_read":N},"session_advice":"reuse|new"}`；六个键缺一不可（`usage` 含 `input` / `output` / `cache_read`） |
 
 ### 3.2 写入规则（Worker 遵守）
 
 1. 主 Worker 统一写；子 Worker 只汇报一句话。确需多写就加文件锁，锁只覆盖「读 → 追加 / 标记 → 写回」，不包模型推理。
 2. 事件只放一句话结论；完整测试输出和堆栈写独立文件，JSON 只留 `log_path`。
 3. 高频内部过程不写，只记阶段切换、子任务完成、测试数量变化、失败、结束。
+4. summary 事件必须带 `evidence`，且 `artifacts` / `revision` / `exit_code` / `fail_items` / `usage`（含 `input` / `output` / `cache_read`）/ `session_advice` 六个必填键齐全；缺任一必填键视为回执不完整，Router 按第 7 节打回补字段，不读日志猜。
 
 ## 4. 任务交接（HANDOFF）
 
@@ -172,10 +174,11 @@ echo "rc=$?" >"$DIR/task.done"
 
 ```
 进度契约（必须遵守）：在 {DIR}/progress.json 维护唯一状态文件：
-{"state":"running|success|failed|waiting_for_clarification","phase":"planning|implementing|running_tests|reviewing","updated_at":"{ISO}","events":[{"time":"{ISO}","session":"main","type":"phase|progress|test|error|summary","message":"一句话","read":false,"log_path":""}]}
+{"state":"running|success|failed|waiting_for_clarification","phase":"planning|implementing|running_tests|reviewing","updated_at":"{ISO}","events":[{"time":"{ISO}","session":"main","type":"phase|progress|test|error|summary","message":"一句话","read":false,"log_path":"","evidence":{"artifacts":["产物路径"],"revision":"<commit 或文件 sha>","exit_code":0,"fail_items":[],"usage":{"input":N,"output":N,"cache_read":N},"session_advice":"reuse|new"}}]}
 1. 方案确认后写第一条 phase 事件；阶段切换、子任务完成、测试变化、失败、结束各追加一条。
 2. 子 Worker 只向主 Worker 汇报一句话，主 Worker 统一写入；完整输出写独立文件，log_path 填路径。
 3. 高频内部动作不写；结束追加 summary 事件，state 置 success 或 failed。
+4. summary 事件必填 evidence（六个必填键见 3.1）；Router 只认字段验收，缺字段按第 7 节打回补字段。
 ```
 
 ## 6. 工作流（18 步）
@@ -194,7 +197,7 @@ echo "rc=$?" >"$DIR/task.done"
 12. **Router 阻塞等**：`progress_poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout，中途有事件也不返回、不标已读。**单次最多 290 秒**（Bash 工具调用上限 300 秒），所以 600 / 900 秒的步骤要连续调 2~4 次，每次传剩余秒数 `$((DEADLINE - $(date +%s)))`，累计到 `DEADLINE` 按 12.4 处置。禁止短 timeout 反复空轮询，禁止 `sleep N` 空转。
 13. **Router 打屏**：把这一轮拿到的事件按时间戳列成时间线写进当轮回复正文（用时、每步做了什么、结果），不重新总结、不改写原话；普通进度不读日志。脚本输出只在工具结果里，不抄进正文等于没打屏；拿到就必须打屏，不许静默接着调下一个工具。
 14. **Worker 实现与相关自测**：实现步只跑与改动相关的单测或编译，禁全量测试；失败自行定位修复，关键结论继续写入 `progress.json`。
-15. **主 Worker 收尾本步**：先覆盖写 `handoff.md`（≤40 行、固定六段，见 4.1），再追加 summary 事件，`state` 置 `success` 或 `failed`，附日志路径。
+15. **主 Worker 收尾本步**：先覆盖写 `handoff.md`（≤40 行、固定六段，见 4.1），再追加带 `evidence`（六个必填键齐全，见 3.1）的 summary 事件，`state` 置 `success` 或 `failed`，附日志路径。
 16. **Router 收结果**：读到终态（或 `STALE` / `TIMEOUT`）判清成功、失败还是卡住，跑 `ledger.sh end --task "$TASK_ID" --result <success|failed|timeout> --note "<一句话>"` 记入账本。
 17. **Router 验收本步**：通过 → 回本流程第 5 步派下一步；不通过 → 打回同一步，缺口一次说透；超时或停滞 → 让 Worker 缩小范围或再切细，不整任务重派。全部步骤通过才算任务结束。
 18. **Router 收尾**：成功概括完成内容；失败说明失败点与日志路径；证据不足要求补证；需求歧义再澄清；停滞或事件矛盾读相关日志片段复核。正常通过不逐条核对测试。
@@ -209,6 +212,7 @@ echo "rc=$?" >"$DIR/task.done"
 | 模型限额 / 限流（429） | Router | 把该档追加进 `$PWD/.cbs/limited.txt`（去重）后重跑 `best_model.sh` 取新首档；不靠记忆传 `--exclude`；全部档不可用则停下告知用户等额度重置 |
 | 用户说看不到进度 | Router | 先查 poll 输出是否漏抄进正文（执行过没抄 = 用户侧空白），补抄后继续 |
 | 某步超时 / 停滞 | Router | 读状态和日志尾部定位，查上一跑是否还活着（活着掐掉或再等一轮）；动作仅缩小本步 / 再切细重派 / 判本步失败 |
+| 回执缺 evidence | Router | 打回同一步补字段（`artifacts` / `revision` / `exit_code` / `fail_items` / `usage` / `session_advice`），不去读日志猜；同一问题最多往返一次 |
 | 某步验收不通过 | Router | 打回同一步，缺口一次说透；同一问题最多往返一次，仍不过交用户 |
 | 长时间无新事件 | Router | 输出 `STALE=` 后读状态判卡点 |
 | 事件矛盾 | Router | 读对应 `log_path` 复核 |
@@ -311,6 +315,11 @@ CB_MODEL_EXCLUDE_FILE=<path> scripts/best_model.sh     # 环境变量等价写�
 2. 禁止全仓 grep -r、禁止大范围 git log 考古；
 3. handoff.md 缺项就在 progress.json 写一条 type=error 事件说明缺什么，不要自己补。
 不要动其它步骤；state 置 success/failed 前必须覆盖写 handoff.md（≤40 行，六段见 4.1），再追加 summary 事件并把 state 置 success/failed。
+
+回执格式（逐条 PASS/FAIL + evidence，Router 验收只认这些字段）：
+- 逐条列出回执项 A1 / A2 / ... 的 PASS 或 FAIL，带行号；
+- summary 事件必须带 evidence：{"artifacts":["产物路径"],"revision":"<commit 或文件 sha>","exit_code":0,"fail_items":[],"usage":{"input":N,"output":N,"cache_read":N},"session_advice":"reuse|new"}；
+- 六个必填键缺一不可，缺了按第 7 节打回补字段，不读日志猜。
 {进度契约，见 5.1}
 ```
 
