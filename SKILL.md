@@ -36,6 +36,7 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 | `task.log` | `codebuddy` 启动重定向 | 标准输出日志 | 派发启动时 |
 | `task.err` | `codebuddy` 启动重定向 | 标准错误日志 | 派发启动时 |
 | `task.done` | Router 启动命令 | 记 `rc=` 退出码，终态兜底依据 | 进程结束后 |
+| `plan.md` | 主 Worker | 重步骤开工前的方案闸门：≤1 页，四段——要改哪些文件、改法思路、测试点、风险（见 12.1） | 重步骤开工先写、不写代码；Router 审过之后才 resume |
 | `handoff.md` | 主 Worker | 给下一个 session 的交接（六段契约见 4.1） | `state` 置 `success`/`failed` 前覆盖写，≤40 行 |
 | `ledger.tsv` | `scripts/ledger.sh` | 全任务共用派发账本（8 列，见 4.4） | `start` 派发后、`end` 收结果时各追加一行 |
 | `limited.txt` | Router | 撞 429 / 限额的档 id 清单，选档时自动剔除（见第 11 节） | 某档撞限额后追加一行（去重） |
@@ -188,9 +189,9 @@ echo "rc=$?" >"$DIR/task.done"
 3. **Router 判歧义**：有关键歧义就向用户澄清，没有就往下走。
 4. **Router 拆步**：切成有序步骤，一步一个可独立验收的产出，按依赖排先后；实现步预估 ≤10 分钟（600 秒），验证 / 构建 / 迁移步预估 ≤15 分钟（900 秒，必须独立一步、独立一张卡），只读扫描 / 写文档等轻步 300 秒（见 12.2）；超了再切。步骤清单只在 Router 手里，不发给 Worker。
 5. **Router 派第 N 步**：派发前必跑 `scripts/best_model.sh` 取输出首档，即「当前可用的最低单价档（倍率最低）」（详见第 11 节；撞限额的档已写入 `.cbs/limited.txt` 自动剔除）；不许用上一次结果、不许写死模型 id 或倍率，唯一例外是用户明确点名某档（以点名为准并在派发打屏行注明「用户点名」）。再按第 5 节建目录、记截止时刻 `DEADLINE`、拼契约（含 12.3 开工前置三句）；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，跑 `ledger.sh start` 记入账本，**立刻在回复正文打一行派发信息**（`task-id`、模型名、倍率、`session-id`、预计时长，见第 5 节）。没选档不派发，一次只派一步。
-6. **主 Worker 出方案**：本步实现方案 + 测试点清单 + 内部打算（单 / 多 session）+ 风险，只回结论，不贴代码不长篇解释。
-7. **Router 审方案**：对照原话和步骤清单查偏离与漏项，测试点是否覆盖正常 / 异常 / 边界，并发边界是否合理。结论：同意 / 有条件同意 / 需要修改。只指缺口，不重新设计；同一问题最多往返一次，仍不一致交用户。
-8. **主 Worker 初始化状态**：建（或续写）`progress.json`，写首条 `phase` 事件，`read=false`。
+6. **主 Worker 出方案**：重步骤（见 12.1）先只写本任务目录的 `plan.md`（≤1 页、四段：要改哪些文件 / 改法思路 / 测试点 / 风险），**不写代码**；写一条 `phase` 事件后把 `state` 置 `waiting_for_clarification` 停住等审。轻步骤直接给方案 + 测试点清单 + 内部打算（单 / 多 session）+ 风险，只回结论，不贴代码不长篇解释。
+7. **Router 审方案**：重步骤读 `plan.md` 审（对照原话和步骤清单查偏离与漏项，测试点是否覆盖正常 / 异常 / 边界，并发边界是否合理）；同意就让 Worker resume（见第 8 步）。轻步骤按原流程审结论。两种都只指缺口不重新设计；同一问题最多往返一次，仍不一致交用户。
+8. **主 Worker 初始化状态 / resume**：建（或续写）`progress.json`，写首条 `phase` 事件，`read=false`；重步骤等 Router 审过 `plan.md` 后，追加一条 `phase` 事件并把 `state` 从 `waiting_for_clarification` 改回 `running`，**改回 `running` 后才动代码**。
 9. **主 Worker 决定并发**：强依赖串行；模块边界清楚、接口稳、可独立测试则并发。派几个、怎么切由它定，Router 不指定数量、不写子 Worker 的 prompt。
 10. **子 Worker 汇报**：完成子任务后向主 Worker 报一句话。
 11. **主 Worker 汇总写入**：把子 Worker 进度和自身阶段进展追加进 `events`（`read=false`），必要时更新 `state` / `phase` / `updated_at`。
@@ -208,6 +209,7 @@ echo "rc=$?" >"$DIR/task.done"
 |---|---|---|
 | 需求关键歧义 | Router | 暂停，澄清后再交 Worker |
 | 方案审核不通过 | Router → Worker | 指具体缺口，主 Worker 修订；同一问题最多往返一次，仍不一致交用户 |
+| Worker 未出 plan.md 就改代码 | Router | 立即叫停，要求先补 `plan.md` 并停住等审；补审前不许继续改 |
 | 测试失败 | Worker | 自行定位修复；Router 只在最终或反复失败时读日志片段复核 |
 | 模型限额 / 限流（429） | Router | 把该档追加进 `$PWD/.cbs/limited.txt`（去重）后重跑 `best_model.sh` 取新首档；不靠记忆传 `--exclude`；全部档不可用则停下告知用户等额度重置 |
 | 用户说看不到进度 | Router | 先查 poll 输出是否漏抄进正文（执行过没抄 = 用户侧空白），补抄后继续 |
@@ -283,6 +285,13 @@ CB_MODEL_EXCLUDE_FILE=<path> scripts/best_model.sh     # 环境变量等价写�
 - 实现步预估 ≤10 分钟（600 秒）；只有按 12.2 条件拆出的验证 / 构建 / 迁移步才给 ≤15 分钟（900 秒）。估不准就按"最小可验证切片"切，切完还大就再切。
 - 步骤清单只存在 Router 对话里，不进 `progress.json`，不整串发给 Worker。
 
+**重步骤与轻步骤**（决定要不要走 `plan.md` 闸门，满足任一即算重步骤）：
+
+| 类型 | 判定 | `plan.md` 闸门 |
+|---|---|---|
+| **重步骤** | 涉及设计取舍、跨多文件编码、文档或 MR 生成、预估超过 10 分钟 | 必须先只写 `plan.md` 停住等审；Router 审过才 resume |
+| **轻步骤** | 单文件小改、纯配置调参 | 不走闸门，直接实施 |
+
 ### 12.2 超时怎么定
 
 | 类别 | 步骤类型 | 预估 | 本步超时秒数（写进任务描述） | 允许动作 / 禁止动作 |
@@ -314,6 +323,7 @@ CB_MODEL_EXCLUDE_FILE=<path> scripts/best_model.sh     # 环境变量等价写�
 1. 开工先读本任务目录的 handoff.md，只按它列出的路径打开文件；
 2. 禁止全仓 grep -r、禁止大范围 git log 考古；
 3. handoff.md 缺项就在 progress.json 写一条 type=error 事件说明缺什么，不要自己补。
+重步骤先只写 plan.md 停住等审（见 12.1 / 第 6 节第 6~8 步），审核通过再实施；轻步骤直接实施。
 不要动其它步骤；state 置 success/failed 前必须覆盖写 handoff.md（≤40 行，六段见 4.1），再追加 summary 事件并把 state 置 success/failed。
 
 回执格式（逐条 PASS/FAIL + evidence，Router 验收只认这些字段）：
