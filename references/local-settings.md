@@ -6,7 +6,7 @@
 
 只写与 `scripts/platforms/<id>/platform.sh` 默认值不同的变量，未改动项不要写：
 
-- `PLATFORM`（通常不改，可用环境变量临时切换）
+- `PLATFORM`（写定后即本机长期默认，Router 不再每次询问；只有用户明确要求换平台才改，也可用环境变量临时切换）
 - `<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`
 - `EXPERIENCE_SINK`
 

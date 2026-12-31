@@ -217,6 +217,8 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
 4. 执行子命令
 
+**平台固定**：`PLATFORM` 一旦在本机 `local/local-settings.conf` 写定（未写则用默认 `codebuddy`），即为本机长期默认，Router 每次开工直接按它跑，**禁止再向用户询问「用哪个平台」**。只有用户明确说要换平台时才改本机配置，改完继续，不动流程文件、不再确认。
+
 八项能力 `info` / `run` / `model` / `session-file` / `ps` / `kill` / `compact` / `experience` 与新增 `result`，子命令参数、变量契约（`PLATFORM`、`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`、`EXPERIENCE_SINK`）、占位符与如何自接平台，见 [references/platform-contract.md](references/platform-contract.md)；本机可覆写项见 [references/local-settings.md](references/local-settings.md)。`info` 与 `run` 必须检查 `<ID>_BIN`，取不到即非 0 退出；命令细节只在契约文件，流程文件不写平台命令原文。
 
 ### 6.1 七个能力
@@ -317,7 +319,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 |---|---|---|---|
 | 1 | 用户 → Router | 收到原始需求，Router 原话完整保留 | — |
 | 2 | Router | 从原话轻量提取关键约束与必须覆盖的测试点，不重写需求 | 不改写需求 |
-| 3 | Router | 有关键歧义就向用户澄清，没有就往下走 | 歧义澄清后才继续 |
+| 3 | Router | 有关键歧义就向用户澄清，没有就往下走。澄清一次性问齐（问题 ≤3 个），非关键歧义按默认值走并在任务卡注明假设；平台、目录、命名、档位等已固化项一律不问 | 歧义澄清后才继续 |
 | 4 | Router | 切成有序步骤，一步一个可独立验收的产出，按依赖排先后；实现步预估 ≤10 分钟（600 秒），验证 / 构建 / 迁移步 ≤15 分钟（900 秒，必须独立一步、独立一张卡），只读扫描 / 小文档改动等轻步 300 秒（见第 9 节）；超了再切。步骤清单只在 Router 手里，不发给 Worker | 步骤清单不进 `progress.json` |
 | 5 | Router | 派发前按第 6 节实时选档（限额档由 `<项目根>/.harness-supervisor/limited.txt` 自动剔除），再按第 7 节建目录、记截止时刻 `DEADLINE`、`ledger.sh start` 记账、拼任务卡（含开工前置三句，见第 9 节）；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，按第 7 节三拍打屏。产物：`prompt.md` | 没选档不派发，一次只派一步 |
 | 6 | 主 Worker | 重步骤（见第 9 节）先只写本任务目录的 `plan.md`（≤1 页、四段：要改哪些文件 / 改法思路 / 测试点 / 风险），**不写代码**；写一条 `phase` 事件后把 `state` 置 `waiting_for_clarification` 停住等审。轻步骤直接给方案 + 测试点清单 + 内部打算（单 / 多 session）+ 风险，只回结论，不贴代码不长篇解释。产物：`plan.md`（重步骤） | 重步骤不写代码，停住等审 |
