@@ -217,7 +217,7 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
 4. 解析 CLI 路径并执行子命令
 
-**初始化（Agent 自主调研，不询问用户）**：探测本机实际使用的 harness（CLI、配置、进程）和已有经验存储，调研启动、继续会话、选档、终止进程、压缩等命令。四件交付物缺一不可：
+**初始化（Agent 自主调研，不询问用户）**：**第一步先定 `PLATFORM`**——以该机既定用途为准（同一用户不同机器可以不同平台，例如一台用 codebuddy、一台用 Claude Code 走内网网关）；判断顺序是该机既有配置（`~/.claude/settings.json` 里的 `ANTHROPIC_BASE_URL`、shell 里的网关变量、已存在的工具配置目录），再才是 PATH。PATH 里能跑某个 CLI 不等于本机平台就是它，按这个错的平台建完全部交付物要推倒重来。平台定了再调研启动、继续会话、选档、终止进程、压缩等命令。四件交付物缺一不可：
 
 1. `local/platforms/<id>/platform.sh`（照 `assets/platform-example.sh`）：全部变量；平台支持会话落盘/压缩时必须实现 `platform_session_file` / `platform_compact` 两个钩子——漏了对应子命令会降级或报「未实现钩子」。
 2. `local/platforms/<id>/model-picker.sh` 并把 `<ID>_MODEL_PICKER` 指到它；不写 picker 就必须设 `<ID>_MODEL_FALLBACK`，两头都空等于选档不可用。
