@@ -1,9 +1,11 @@
 ---
 name: harness-supervisor
-description: 把本地编码任务交给当前 Harness 的 Worker 执行、豆包只做监督的协作流程。豆包是 Router：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 .cbs/{task-id}/progress.json，脚本阻塞轮询。用户说"用 CBS / harness-supervisor（旧名 codebuddy-supervisor）"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
+description: 把本地编码任务交给当前 Harness 的 Worker 执行、豆包只做监督的协作流程。豆包是 Router：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 .cbs/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
 ---
 
 # Harness Supervisor 驾驭（Router–Worker 协作）
+
+简称 hns。
 
 **目录**
 
@@ -19,7 +21,8 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、豆�
 10. 异常处理
 11. 人工介入边界
 12. Token 控制
-13. 脚本
+13. 自我提升（本地经验沉淀）
+14. 脚本
 
 ## 1. 角色与铁律
 
@@ -32,7 +35,7 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、豆�
 | **Harness** | `harness/h.sh` | 派发、选档、查会话文件、查进程、杀进程、压缩的唯一入口 | 判断模型能力、记历史选择 |
 | 用户 | — | 发原始需求；歧义、分歧、连续失败时做最终判断 | 定时追问进度——进度由 Router 轮询、打屏、汇报 |
 
-与领域 skill 的分工：领域 skill 定「做什么、验收标准」；CBS 定「怎么派发、怎么等、怎么记状态、怎么验收格式」。自带完整 Worker 编排的 skill 只复用 CBS 的选档、任务目录、进度契约与等待脚本，不重复套 18 步。
+与领域 skill 的分工：领域 skill 定「做什么、验收标准」；hns 定「怎么派发、怎么等、怎么记状态、怎么验收格式」。自带完整 Worker 编排的 skill 只复用 hns 的选档、任务目录、进度契约与等待脚本，不重复套 18 步。
 
 ### 1.1 五条铁律
 
@@ -465,7 +468,25 @@ harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 `.cbs` 目录与 `scripts` 目录下的脚本、契约、模板，禁止在任务执行中间手改；要改就走分支提交再重新派发；正在跑的批次继续用派出时的版本。
 
-## 13. 脚本
+## 13. 自我提升（本地经验沉淀）
+
+### 13.1 触发与边界
+
+定位：沉淀「这一单怎么干成的」里**能指导后续开发的本机经验**，不是记录所有问题解决过程。任务收尾后**独立异步**执行，不阻塞派发、不占主流程；单次最多 3 条，宁少不滥。
+
+### 13.2 写什么不收什么
+
+只收三类：判据（怎么提前识别这类坑）、做法（下次可直接照做的步骤）、反例（实际踩错的具体样子）。不收：一次性事实、某任务的分支 / commit / 端口 / 成本、已进飞书文档的工程结论。
+
+### 13.3 存放与异步
+
+位置：`.hns/experience/`，已在 `.gitignore`，不进仓库；一条一个 md，文件名即场景。异步执行，不影响当次派发与主流程状态。
+
+### 13.4 可插拔 sink
+
+走 Harness 层的 `experience` 能力；默认 sink=`local`（写本机 md），可通过 `harness/experience/current` 换成 ov 等外部工具，用户可自行复写 provider，本节正文不动。
+
+## 14. 脚本
 
 `scripts/` 下每个脚本一句话用途与调用形态：
 

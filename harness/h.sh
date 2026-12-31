@@ -27,6 +27,23 @@ case "$CMD" in
       "$PROV/model.sh" "$@"
     fi
     ;;
+  experience)
+    EXP_FILE="$ROOT/harness/experience/current"
+    [ -f "$EXP_FILE" ] || { printf 'harness/experience/current 不存在\n' >&2; exit 2; }
+    SINK="$(tr -d '[:space:]' < "$EXP_FILE")"
+    [ -n "$SINK" ] || { printf 'harness/experience/current 为空\n' >&2; exit 2; }
+    EXP_DIR="$ROOT/harness/experience/providers/$SINK"
+    [ -f "$EXP_DIR/impl.sh" ] || { printf 'experience provider impl.sh 不存在: %s\n' "$SINK" >&2; exit 2; }
+    # shellcheck disable=SC1091
+    source "$EXP_DIR/impl.sh"
+    SUB="${1:-}"
+    [ $# -gt 0 ] && shift
+    case "$SUB" in
+      add)  x_add "$@" ;;
+      info) x_info "$@" ;;
+      *) printf '未知 experience 子命令: %s\n' "$SUB" >&2; exit 1 ;;
+    esac
+    ;;
   *)
     printf '未知子命令: %s\n' "$CMD" >&2
     exit 1
