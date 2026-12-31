@@ -13,7 +13,7 @@
 #   model-picker.sh --exclude-file <path>
 #                              # 从文件读剔除清单（一行一个档 id，# 开头为注释，空行忽略）
 #                              # 也可用 CB_MODEL_EXCLUDE_FILE=<path> 环境变量传入。
-#                              # 默认 <repo>/.cbs/limited.txt 存在时自动读取
+#                              # 默认 <repo>/.harness-supervisor/limited.txt 存在时自动读取
 #                              # （仓库根由 HNS_REPO_ROOT 提供，不依赖 $PWD）。
 #                              # 与 --exclude 命中的档合并且去重剔除。
 #
@@ -34,7 +34,7 @@
 
 set -uo pipefail
 
-exec python3 - "$@" <<'PY'
+exec python3 - "$0" "$@" <<'PY'
 import glob
 import json
 import os
@@ -43,7 +43,8 @@ import shutil
 import subprocess
 import sys
 
-args = sys.argv[1:]
+SELF = sys.argv[1]
+args = sys.argv[2:]
 if any(a in ("-h", "--help") for a in args):
     print("用法: model-picker.sh [--bin path] [--list | --top N] [--exclude id1,id2 ...] [--exclude-file path]")
     sys.exit(0)
@@ -109,10 +110,10 @@ while i < len(args):
         sys.exit(2)
     i += 1
 
-# ---- 0. 限额文件：默认读 <repo>/.cbs/limited.txt，一行一个档 id，# 为注释 ----
+# ---- 0. 限额文件：默认读 <repo>/.harness-supervisor/limited.txt，一行一个档 id，# 为注释 ----
 if not EXCLUDE_FILE:
     repo_root = os.environ.get("HNS_REPO_ROOT") or os.getcwd()
-    EXCLUDE_FILE = os.path.join(repo_root, ".cbs", "limited.txt")
+    EXCLUDE_FILE = os.path.join(repo_root, ".harness-supervisor", "limited.txt")
 if os.path.isfile(EXCLUDE_FILE):
     with open(EXCLUDE_FILE, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
@@ -123,12 +124,26 @@ elif EXPLICIT_FILE:
     print("exclude-file 不存在: %s" % EXCLUDE_FILE, file=sys.stderr)
     sys.exit(2)
 
-# ---- 1. 解析 bin：--bin > <ID>_BIN > 默认命令名；不假设 PATH 里有 ----
-bin_name = BIN_ARG or os.environ.get(BIN_VAR, "").strip() or "codebuddy"
+# ---- 1. 解析 bin：--bin > <ID>_BIN > 默认命令名；装在哪由 scripts/resolve-command.sh 本机找 ----
+bin_name = BIN_ARG or os.environ.get(BIN_VAR, "").strip() or PFX.lower()
+bin_path = None
 if os.path.sep in bin_name:
-    bin_path = bin_name if (os.path.isfile(bin_name) and os.access(bin_name, os.X_OK)) else None
+    if os.path.isfile(bin_name) and os.access(bin_name, os.X_OK):
+        bin_path = bin_name
 else:
     bin_path = shutil.which(bin_name)
+if not bin_path and BIN_ARG:
+    print("--bin 指定的 CLI 不可用: %s" % BIN_ARG, file=sys.stderr)
+    sys.exit(2)
+if not bin_path:
+    root = os.environ.get("ROOT") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(SELF)))))
+    resolver = os.path.join(root, "scripts", "resolve-command.sh")
+    try:
+        out = subprocess.run(["bash", resolver, "--name", PFX.lower(), "--hint", bin_name],
+                             capture_output=True, text=True, timeout=60).stdout.strip()
+        bin_path = out or None
+    except Exception:
+        bin_path = None
 if not bin_path:
     print("未找到 CLI: %s，可设置 %s 或 --bin" % (bin_name, BIN_VAR), file=sys.stderr)
     sys.exit(2)

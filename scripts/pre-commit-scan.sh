@@ -28,7 +28,7 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 else
   while IFS= read -r -d '' f; do
     scan_file "$f"
-  done < <(find . -type f -not -path './.git/*' -not -path './.cbs/*' -not -path './.hns/*' -not -path './local/*' -print0)
+  done < <(find . -type f -not -path './.git/*' -not -path './.harness-supervisor/*' -not -path './local/*' -print0)
 fi
 
 if [ "$HITS" -gt 0 ]; then

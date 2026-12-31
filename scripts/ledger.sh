@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 派发账本：追加一行 TSV 到 $PWD/.cbs/ledger.tsv
+# 派发账本：追加一行 TSV 到 <项目根>/.harness-supervisor/ledger.tsv
 # 8 列：时间, task-id, 阶段(start/end), 模型, 倍率, session, 结果, 一句话
 set -euo pipefail
 
@@ -53,7 +53,7 @@ else
   usage
 fi
 
-DIR="$PWD/.cbs"
+DIR="$PWD/.harness-supervisor"
 mkdir -p "$DIR"
 LEDGER="$DIR/ledger.tsv"
 

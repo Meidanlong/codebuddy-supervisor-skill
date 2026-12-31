@@ -217,6 +217,8 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
 4. 执行子命令
 
+**CLI 路径不写死**：平台适配层只声明「命令叫什么、怎么运行」，装在哪由 `scripts/resolve-command.sh` 在本机自己解析（本机配置路径 → nvm 最高版本 → PATH → 常见安装目录，可用 `HARNESS_BIN_SEARCH_DIRS` 追加目录），解析结果显示在 `info` 的 `bin=` 行；本机配置里的路径失效会自动重探、不阻断，显式 `--bin` 无效则报错退出 2。
+
 **平台固定**：`PLATFORM` 一旦在本机 `local/local-settings.conf` 写定（未写则用默认 `codebuddy`），即为本机长期默认，Router 每次开工直接按它跑，**禁止再向用户询问「用哪个平台」**。只有用户明确说要换平台时才改本机配置，改完继续，不动流程文件、不再确认。
 
 八项能力 `info` / `run` / `model` / `session-file` / `ps` / `kill` / `compact` / `experience` 与新增 `result`，子命令参数、变量契约（`PLATFORM`、`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`、`EXPERIENCE_SINK`）、占位符与如何自接平台，见 [references/platform-contract.md](references/platform-contract.md)；本机可覆写项见 [references/local-settings.md](references/local-settings.md)。`info` 与 `run` 必须检查 `<ID>_BIN`，取不到即非 0 退出；命令细节只在契约文件，流程文件不写平台命令原文。

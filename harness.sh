@@ -38,6 +38,17 @@ if [ -f "$LOCAL_SETTINGS" ]; then
   source "$LOCAL_SETTINGS"
 fi
 
+# 命令解析：本机装在哪由脚本自己找，不要求本机配置里写死路径。
+# 解析结果写回 <ID>_BIN 并导出，后续子命令、选档、kill 一律用这个绝对路径。
+resolve_cli() {
+  local bin_var="${PFX}_BIN" hint resolved
+  eval "hint=\"\${$bin_var-}\""
+  resolved="$(bash "$ROOT/scripts/resolve-command.sh" --name "$PLATFORM" --hint "$hint")" || resolved=""
+  if [ -n "$resolved" ]; then
+    eval "export $bin_var=\"\$resolved\""
+  fi
+}
+
 OVERRIDES=""
 for v in $CONTRACT_VARS; do
   eval "cur=\"\${$v-}\""
@@ -51,11 +62,13 @@ for v in $CONTRACT_VARS; do
   fi
 done
 
+resolve_cli
+
 usage() {
   cat <<'EOF'
 用法: bash harness.sh <子命令> [参数]
 子命令:
-  info          打印 default / platform / overrides 三行
+  info          打印 default / platform / overrides / bin 四行（bin 为本机解析出的 CLI 绝对路径）
   run           拼装并派发一次非交互任务（--prompt-file --session --out --err [--model] [--extra] [--dry-run]）
   model         输出当前可用最低单价档（有 picker 走 picker，否则兜底档）
   session-file  输出会话落盘文件绝对路径（--session <id> [--project-root <path>]）
@@ -75,7 +88,7 @@ check_cli() {
   local bin_var="${PFX}_BIN"
   eval "CLI_BIN=\"\${$bin_var-}\""
   if [ -z "$CLI_BIN" ] || ! command -v "$CLI_BIN" >/dev/null 2>&1; then
-    printf '未找到 CLI: %s，可设置 %s\n' "${CLI_BIN:-<未设置>}" "$bin_var" >&2
+    printf '未找到 CLI: %s，可设置 %s 指定路径\n' "${CLI_BIN:-<未设置>}" "$bin_var" >&2
     return 2
   fi
   return 0
@@ -86,6 +99,7 @@ h_info() {
   printf 'default=codebuddy\n'
   printf 'platform=%s\n' "$PLATFORM"
   printf 'overrides=%s\n' "${OVERRIDES:-none}"
+  printf 'bin=%s\n' "$CLI_BIN"
 }
 
 h_run() {

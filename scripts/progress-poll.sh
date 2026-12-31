@@ -8,7 +8,7 @@
 #
 #   --file        状态文件路径，可多次给
 #   --dir         任务根目录，扫描 <dir>/*/progress.json，可多次给
-#                 （--file / --dir 都不给时默认 --dir "$PWD/.cbs"）
+#                 （--file / --dir 都不给时默认 --dir "$PWD/.harness-supervisor"）
 #   --interval    轮询间隔秒数，默认 5
 #   --timeout     总超时秒数，默认 900；0 表示不限时（传剩余秒数，别每次重新计满）
 #   --stale       多久无新事件标记停滞，默认 300；0 表示关闭
@@ -156,7 +156,7 @@ def nap(a, start, last_seen):
 def main():
     a = parse_args()
     if not a.file and not a.dir:
-        a.dir = [os.path.join(os.getcwd(), ".cbs")]
+        a.dir = [os.path.join(os.getcwd(), ".harness-supervisor")]
 
     files = targets(a)
     if not files and not a.file and not has_task_dirs(a):
