@@ -9,12 +9,13 @@ Router–Worker 路由协作 skill：Router 是当前 Harness 平台的编排端
 ```
 SKILL.md                                 14 节规范：角色与铁律、任务目录、状态契约、交接账本、session 与上下文、Harness 适配层、派发与进度契约、18 步工作流、拆分与超时、异常处理、人工介入、Token 控制、自我提升、脚本
 README.md                                总览与文件清单
-harness.sh                               唯一入口：加载平台默认值 → local/local-settings.conf 覆盖 → 子命令分发
+harness.sh                               唯一入口：加载平台默认值 → local/local-settings.conf 覆盖 → 解析 CLI 路径 → 子命令分发
 references/platform-contract.md          平台契约（8 能力 + result + 变量契约 + 如何自接平台）
 references/experience-contract.md        sink 契约 + 如何自写 sink
 references/local-settings.md             本机配置能写什么、占位符规则
 references/task-card.md                  任务卡模板 + evidence 六键 + 验收写法
-scripts/init-local-settings.sh           生成 local/local-settings.conf 初版
+scripts/resolve-command.sh                CLI 路径解析：本机配置路径 → nvm 最高版本 → PATH → 常见安装目录
+scripts/init-local-settings.sh           生成 local/local-settings.conf 初版，并自动探测本机 CLI 路径
 scripts/progress-poll.sh                 轮询 progress.json，捞未读事件并标已读
 scripts/ledger.sh                        向 <项目根>/.harness-supervisor/ledger.tsv 追加派发 start/end 记录
 scripts/pre-commit-scan.sh               敏感信息扫描（token / 内网域名 / 绝对 home 路径）

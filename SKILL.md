@@ -223,19 +223,21 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 
 八项能力 `info` / `run` / `model` / `session-file` / `ps` / `kill` / `compact` / `experience` 与新增 `result`，子命令参数、变量契约（`PLATFORM`、`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`、`EXPERIENCE_SINK`）、占位符与如何自接平台，见 [references/platform-contract.md](references/platform-contract.md)；本机可覆写项见 [references/local-settings.md](references/local-settings.md)。`info` 与 `run` 必须检查 `<ID>_BIN`，取不到即非 0 退出；命令细节只在契约文件，流程文件不写平台命令原文。
 
-### 6.1 七个能力
+### 6.1 九个子命令（八项能力 + result）
 
 | 子命令 | 必须做的事 | 输出 |
 |---|---|---|
-| `info` | 打印当前 provider id、引擎名、版本 | 文本 |
+| `info` | 检查 CLI，打印 `default=` `platform=` `overrides=` `bin=`（解析出的 CLI 绝对路径） | 四行 |
 | `run` | 按参数拼出一次非交互派发并启动，stdout/stderr 重定向到指定文件 | 无（前台执行，由外层 Bash `run_in_background: true` 托管） |
 | `model` | 输出当前可用的最低单价档 `<档id> <倍率>` | 一行 |
 | `session-file` | 输出该 session 的会话落盘文件绝对路径 | 一行路径 |
 | `ps` | 列出运行中的会话 | 文本 |
 | `kill` | 终止指定会话 | 文本 |
-| `compact` | 对指定 session 说明自动压缩机制并退出 0 | 文本 |
+| `compact` | 说明自动压缩机制并退出 0 | 文本 |
+| `experience` | `add` 写一条本机经验、`info` 打印 sink 与落盘位置 | 文本 |
+| `result` | `--out <file> [--lines N]`，只输出日志尾部（默认 20 行） | 文本 |
 
-`run` 的必选参数：`--prompt-file` `--model` `--session` `--out` `--err`；可选：`--extra`（`--model` 现为可选，不传时整段省略，见契约）。任何子命令失败必须非 0 退出，并把原因写 stderr。
+`run` 的必选参数：`--prompt-file` `--session` `--out` `--err`；可选：`--model`（不传时 `--model {model}` 整段省略）、`--extra`、`--dry-run`。任何子命令失败必须非 0 退出，并把原因写 stderr。
 
 ### 6.2 选档口径（模型阶梯）
 
@@ -465,7 +467,8 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | `scripts/progress-poll.sh` | 读 `progress.json`（单个文件或整个 `<项目根>/.harness-supervisor/state/` 目录）、捞未读事件并原子标已读、检测终态 | `scripts/progress-poll.sh --final-only --timeout 290 --stale 300`；`scripts/progress-poll.sh --file "<项目根>/.harness-supervisor/state/{task-id}/progress.json" --final-only --timeout 290` |
 | `scripts/ledger.sh` | 向 `<项目根>/.harness-supervisor/ledger.tsv` 追加派发阶段记录（8 列） | `scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"`；`scripts/ledger.sh end --task "$TASK_ID" --result success --note "第 N 步验收通过"` |
 | `scripts/pre-commit-scan.sh` | 提交前敏感信息扫描（真实 token 形态 / 内网域名 / 绝对 home 路径），命中即停 | `scripts/pre-commit-scan.sh` |
-| `scripts/init-local-settings.sh` | 生成 `local/local-settings.conf` 初版 | `scripts/init-local-settings.sh` |
+| `scripts/resolve-command.sh` | CLI 路径解析（本机配置路径 → nvm 最高版本 → PATH → 常见安装目录），找不到退 2 | `bash harness.sh info` 内部调用；也可单跑 `bash scripts/resolve-command.sh --name codebuddy` |
+| `scripts/init-local-settings.sh` | 生成 `local/local-settings.conf` 初版，并自动探测本机 CLI 路径写进 `<ID>_BIN` | `scripts/init-local-settings.sh [--force] [--platform <id>]` |
 
 - 轮询脚本参数：`--file` / `--dir`（默认 `<项目根>/.harness-supervisor/state/`）、`--interval`（默认 5）、`--timeout`（Router 每步调用必须显式传 ≤290）、`--stale`（默认 300，0 关闭）、`--once`、`--final-only`。输出与返回码 0 / 2（`TIMEOUT=`）/ 3（`STALE=`）/ 4（`NO_TASK`）见第 7 节、第 3 节。
 - Harness 层只列入口 `bash harness.sh`（8 项能力 + `result`），目录结构、能力与选档口径见第 6 节、[references/platform-contract.md](references/platform-contract.md)。

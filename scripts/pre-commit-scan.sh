@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 TOKEN_RE='(sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{20,})'
-DOMAIN_RE='([A-Za-z0-9-]+\.(internal|corp|woa\.com|tencent\.com)|(10|192\.168)\.[0-9]+\.[0-9]+(\.[0-9]+)?|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+)'
+DOMAIN_RE='([A-Za-z0-9-]+\.(internal|corp|team|local|lan|woa\.com|tencent\.com)|(10|192\.168)\.[0-9]+\.[0-9]+(\.[0-9]+)?|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+)'
 HOME_RE='/(Users|home)/[A-Za-z0-9._-]+'
 COMBINED="$TOKEN_RE|$DOMAIN_RE|$HOME_RE"
 
