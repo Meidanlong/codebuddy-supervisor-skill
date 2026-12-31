@@ -217,7 +217,14 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
 4. 解析 CLI 路径并执行子命令
 
-**初始化（Agent 自主调研，不询问用户）**：探测本机实际使用的 harness（CLI、配置、进程）和已有经验存储，调研启动、继续会话、选档、终止进程、压缩等命令，按 `assets/platform-example.sh` 创建 `local/platforms/<id>/platform.sh`，按 `assets/experience-sink-example.sh` 创建本机 sink，再用 `scripts/init-local-settings.sh --platform <id>` 写入 `local/local-settings.conf`；验证 `info` / `compact` / `experience info`。探测失败或命令不可用就如实报告，不编造。
+**初始化（Agent 自主调研，不询问用户）**：探测本机实际使用的 harness（CLI、配置、进程）和已有经验存储，调研启动、继续会话、选档、终止进程、压缩等命令。四件交付物缺一不可：
+
+1. `local/platforms/<id>/platform.sh`（照 `assets/platform-example.sh`）：全部变量；平台支持会话落盘/压缩时必须实现 `platform_session_file` / `platform_compact` 两个钩子——漏了对应子命令会降级或报「未实现钩子」。
+2. `local/platforms/<id>/model-picker.sh` 并把 `<ID>_MODEL_PICKER` 指到它；不写 picker 就必须设 `<ID>_MODEL_FALLBACK`，两头都空等于选档不可用。
+3. `local/experience-sinks/<id>/experience-sink.sh`（照 `assets/experience-sink-example.sh`）：不建则 `experience` 直接报错，这条最容易漏。
+4. `scripts/init-local-settings.sh --platform <id>` 写入 `local/local-settings.conf`（`PLATFORM` + `<ID>_BIN`）。
+
+验证不通过不算初始化完成，八项全过才算：`info`（`bin=` 为绝对路径）、`model`（出档）、`limit --list`、`experience info`、`session-file`、`compact`、`result`、一次真实短派发（返回预期内容且 `rc=0`）。探测失败或命令不可用就如实报告，不编造。
 
 **CLI 路径不写死**：平台适配层只声明「命令叫什么、怎么运行」，装在哪由 `scripts/resolve-command.sh` 在本机自己解析（本机配置路径 → nvm 最高版本 → PATH → 常见安装目录，可用 `HARNESS_BIN_SEARCH_DIRS` 追加目录），解析结果显示在 `info` 的 `bin=` 行；本机配置里的路径失效会自动重探、不阻断，显式 `--bin` 无效则报错退出 2。
 
