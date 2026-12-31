@@ -2,6 +2,8 @@
 
 流程只通过根目录 `bash harness.sh` 的子命令与本机平台适配层交互，不直接拼平台命令。仓库不内置平台实现，平台适配和本机配置都在 `local/`（gitignored）。
 
+本文件只定义「要满足哪些能力语义」，不含任何具体 CLI 的命令写法。各 CLI 自身的命令规则见 `platforms/<id>.md`（如 `platforms/codebuddy.md`、`platforms/claude.md`）：用户指定平台后必须先读对应那份，照它建 `local/platforms/<id>/`；没有该平台文件就按 CLI 自身 `--help` 调研，并按同一骨架回写一份。
+
 ## 加载链
 
 1. 从环境变量或 `local/local-settings.conf` 读取 `PLATFORM`（环境变量可临时覆盖）
