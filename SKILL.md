@@ -44,7 +44,7 @@ description: 把本地编码任务交给 CodeBuddy 执行、豆包只做监督�
 | `limited.txt` | Router | 撞 429 / 限额的档 id 清单，选档时自动剔除（见第 11 节） | 某档撞限额后追加一行（去重） |
 
 - `{task-id}` 由 Router 派发时生成：`$(date +%Y%m%d-%H%M%S)-{slug}`（如 `20261221-113500-fix-login`）。它是单次任务级的、每次唯一；`--session-id`（业务方向名）是跨任务复用的，两者别混。
-- `--session-id` 由 Router 定：取业务方向名（如 `pet-video`），不带时间戳、不等于 `{task-id}`。复用还是新起也由 Router 定：打回同一步重跑 → 复用（Worker 要记得刚改了什么）；同方向连续步 → 复用（省重新读代码）；换到无关模块或该 session 历史已很长 → 换新名。同一任务内不中途改名。
+- `--session-id` 由 Router 定：取业务方向名（如 `pet-video`），不带时间戳、不等于 `{task-id}`。复用还是新起也由 Router 定：打回同一步重跑 → 复用（Worker 要记得刚改了什么）；同方向连续步 → 复用（省重新读代码）；换到无关模块 → 换新名；历史过长不换名，按 4.5 续命（压缩 → 复述），压不动才换。同一任务内不中途改名。
 - 任务描述里给**绝对路径** `$PWD/.cbs/{task-id}/progress.json`；Worker 只维护这一个状态文件（`plan.md` / `handoff.md` 见上表）。
 - 多任务并行各写各的 `progress.json` 和 `handoff.md`；同一仓库同时改代码先用 `git worktree` 隔离目录；只读任务或不同子项目可直接并行。
 - 一次轮询全部任务：`progress_poll.sh --dir "$PWD/.cbs"`，输出带 `[{task-id}]` 前缀。
@@ -136,6 +136,17 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 - Router 派发成功、拿到 task-id / 模型 / 倍率 / session 后立即 `start`；读到终态或判超时后 `end`（`--result` 取 `success` / `failed` / `timeout`）。
 - 账本只记派发与结果，不替代 `progress.json` 的运行时事件流。
 
+### 4.5 session 续命与压缩（默认不换 session）
+
+- 同一工作流默认沿用同一 `--session-id`；禁止为了省上下文频繁换 session，换一次等于重读一遍仓库。
+- 触发续命：该 session 的 `usage.input` 超过 120k，或 CLI 自动压缩过一次后 `input` 仍继续上涨。三步顺序不能反：
+  1. 先覆盖写 `handoff.md`（六段见 4.1），并把本步约束、已完成项、剩余待办写进 `progress.json`；
+  2. 再对同名 session 发压缩：`codebuddy -p "/compact" --model "$MODEL" --port 0 --dangerously-skip-permissions --session-id {业务方向名}`；
+  3. 下一张卡的前置里加一条：先读 `handoff.md` 与 `progress.json`，复述本步关键约束与待办，复述无误再动代码。
+- 摘要不作为事实来源：它只压对话过程，压不动粘贴的原文、日志、diff，且有损。关键约束只认文件。
+- 成败判据：`--output-format text` 下 `/compact` 的 stdout 为空、`rc=0`，不能拿 stdout 判成败；只认两条 —— 下一轮同 session 的 `input_tokens` 明显回落，或 session jsonl 新增了 `<cb_summary>`。
+- 压不动才换 session：压完 `input_tokens` 不回落，或 Worker 复述时漏关键约束，才开新 `--session-id` 并带上 `handoff.md`；其余情况一律续用原 session。
+
 ## 5. 启动命令（Router 执行）
 
 Bash 工具 `run_in_background: true` 启动。Worker 唯一引擎是 CodeBuddy。`{...}` 是占位符，提交前替换。
@@ -220,6 +231,7 @@ echo "rc=$?" >"$DIR/task.done"
 | 事件矛盾 | Router | 读对应 `log_path` 复核 |
 | 多写者冲突 | Worker | 主 Worker 统一写；必须多写时加文件锁，锁只覆盖读 → 追加 / 标记 → 写回 |
 | 进程已结束但未到终态 | Router | 兜底以 `task.done` 的 `rc=` 和 `task.log` 尾部为准 |
+| session 上下文过长 | Router | 按 4.5 续命：先落 `handoff.md` 与 `progress.json` → 发 `/compact` → 要求复述；压不动才换新 session |
 
 ## 8. 人工介入边界
 
