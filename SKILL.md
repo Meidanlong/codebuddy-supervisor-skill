@@ -136,16 +136,33 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 - Router 派发成功、拿到 task-id / 模型 / 倍率 / session 后立即 `start`；读到终态或判超时后 `end`（`--result` 取 `success` / `failed` / `timeout`）。
 - 账本只记派发与结果，不替代 `progress.json` 的运行时事件流。
 
-### 4.5 session 续命与压缩（默认不换 session）
+### 4.5 两层压缩与 session 续命（默认不换 session）
 
-- 同一工作流默认沿用同一 `--session-id`；禁止为了省上下文频繁换 session，换一次等于重读一遍仓库。
-- 触发续命：该 session 的 `usage.input` 超过 120k，或 CLI 自动压缩过一次后 `input` 仍继续上涨。三步顺序不能反：
-  1. 先覆盖写 `handoff.md`（六段见 4.1），并把本步约束、已完成项、剩余待办写进 `progress.json`；
-  2. 再对同名 session 发压缩：`codebuddy -p "/compact" --model "$MODEL" --port 0 --dangerously-skip-permissions --session-id {业务方向名}`；
-  3. 下一张卡的前置里加一条：先读 `handoff.md` 与 `progress.json`，复述本步关键约束与待办，复述无误再动代码。
-- 摘要不作为事实来源：它只压对话过程，压不动粘贴的原文、日志、diff，且有损。关键约束只认文件。
-- 成败判据：`--output-format text` 下 `/compact` 的 stdout 为空、`rc=0`，不能拿 stdout 判成败；只认两条 —— 下一轮同 session 的 `input_tokens` 明显回落，或 session jsonl 新增了 `<cb_summary>`。
-- 压不动才换 session：压完 `input_tokens` 不回落，或 Worker 复述时漏关键约束，才开新 `--session-id` 并带上 `handoff.md`；其余情况一律续用原 session。
+压缩分两层，别混：
+
+- **第一层 Worker 自压**：`--autocompact auto` 按当前模型窗口自己压，属保命机制，不改配置；它压过也不通知 Router，Router 不要以为没压过。
+- **第二层 Router 主动压**：不是等顶窗口，而是判断「上下文里低价值内容占比上来了」就主动压一次，目标是在结果不变的前提下省 token。只在步与步之间压。
+
+**Router 主动压的四条判定（全满足才压）**：
+
+1. 后面还有 ≥2 步（只剩最后一步不压：没收益还添风险）；
+2. 上一步 `evidence.usage.input` ≥ 60k（该值为多轮累计，只作「本步上下文增量」的粗代理），或该步工具输出 ≥8 轮、跑过长日志 / 全量测试；
+3. 下一步不依赖上一步的过程细节 —— **打回同一步重跑一律不压**（Worker 要靠上下文记得刚改了什么）；
+4. 已记 `cb_summary` 基线（见判据）。
+
+**压之前先看时机**：上一步已收尾（`handoff.md` 齐、`state` 为终态），且 `codebuddy ps` 显示无活跃 session；有活跃进程先 `codebuddy kill`，同目录禁止双写。
+
+**三步顺序不能反**：
+
+1. 先确认/覆盖写 `handoff.md`（六段见 4.1），并把约束与剩余待办写进 `progress.json`；
+2. 记基线并压缩：`JSONL="$HOME/.codebuddy/projects/<cwd 斜杠转横线>/<session-id>.jsonl"`，先 `grep -c cb_summary "$JSONL"` 记数，再发 `codebuddy -p "/compact" --model "$MODEL" --port 0 --dangerously-skip-permissions --session-id {业务方向名}`；
+3. 下一张卡前置加一条：先读 `handoff.md` 与 `progress.json`，**复述关键约束与待办 ≤5 行**，复述无误再动代码（避免挤占 300 秒轻步）。
+
+**判据**：`--output-format text` 下 `/compact` 的 stdout 为空、`rc=0`，不能拿 stdout 判成败；只认 jsonl 里 `cb_summary` 计数是否 +1。jsonl 是只追加、不删的，压过多次文件依然很大，**文件大小不作判据**。
+
+**边界**：摘要只压对话过程，压不动粘贴的原文、日志、diff，且有损；关键约束只认文件，不认摘要。阈值相对窗口取 `min(120k, 当前档窗口×0.6)` —— 模型每次实时选档，窗口随之变。
+
+**压不动才换 session**：压后 `cb_summary` 未增加，或 Worker 复述漏关键约束，才开新 `--session-id` 并带上 `handoff.md`；换到无关模块直接换新 session，不走压缩。其余情况一律续用原 session。
 
 ## 5. 启动命令（Router 执行）
 
