@@ -3,7 +3,7 @@ name: harness-supervisor
 description: 把本地编码任务交给当前 Harness 的 Worker 执行、豆包只做监督的协作流程。豆包是 Router：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 .cbs/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
 ---
 
-# Harness Supervisor 驾驭（Router–Worker 协作）
+# 驾驭 Harness（harness-supervisor，简称 hns · Router–Worker 协作）
 
 简称 hns。
 
