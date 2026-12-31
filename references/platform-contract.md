@@ -45,7 +45,22 @@
 
 ## 如何自接平台
 
+新平台必须满足与内置 `codebuddy` 平台相同的**八个能力语义**——不是命令相同，而是「输入同样的入参、产出同样的结果」。以内置的 codebuddy 平台为基准实现，逐条契约要求如下：
+
+1. **派发（`run`）**：给定 prompt 文件、会话 id、可选模型与输出/错误路径，非交互执行一次，把 stdout / stderr 重定向到指定文件，并落 `rc=` 退出码；不传模型时整段省略模型参数，仍能派发。
+2. **选档（`model`）**：输出当前可用最低单价档 `<档> <倍率>` 一行；支持 `--list` / `--exclude` / `--exclude-file`；无选档脚本时输出兜底档。
+3. **会话文件定位（`session-file`）**：给定 `--session` 与 `--project-root`（或 git 根），输出会话落盘文件绝对路径一行；不拼 `$PWD`。
+4. **查进程（`ps`）**：按 `<ID>_PROCESS_MATCH` 列出运行中的会话。
+5. **结束进程（`kill`）**：按 `<ID>_KILL_COMMAND` 终止指定会话。
+6. **压缩（`compact`）**：说明自动压缩机制并退出 0。
+7. **落经验（`experience`）**：`add` 写一条、`info` 打印当前 sink 与落盘位置，路径锚定显式根。
+8. **取结果尾部（`result`）**：`--out <file> [--lines 20]`，只输出尾部 N 行。
+
+**不要照抄某个平台的命令行；按契约实现即可。** 具体命令参数只出现在 `scripts/platforms/codebuddy/` 下，契约文档不写平台命令原文。
+
+落地步骤：
+
 1. 新建 `scripts/platforms/<id>/platform.sh`，定义上表全部变量（小写连字符命名，不用缩写）。
-2. 需要自定义选档时，新建 `scripts/platforms/<id>/model-picker.sh`，输入 `<档id> <倍率>` 一行，支持 `--list` / `--exclude` / `--exclude-file`；把相对路径填进 `<ID>_MODEL_PICKER`。
+2. 需要自定义选档时，新建 `scripts/platforms/<id>/model-picker.sh`，输出 `<档id> <倍率>` 一行，支持 `--list` / `--exclude` / `--exclude-file`；把相对路径填进 `<ID>_MODEL_PICKER`。
 3. 用 `PLATFORM=<id> bash harness.sh info` 验证加载链；本机固定差异写 `local/local-settings.conf`（见 [local-settings.md](local-settings.md)），不改平台默认值文件。
-4. 所有脚本兼容 macOS bash 3.2：禁止关联数组、禁止 `${var,,}`，不出现内网地址、真实本机路径或真实 token。
+4. 所有脚本兼容 macOS bash 3.2：禁止关联数组与大小写转换展开，不出现内网地址、真实本机路径或真实 token。

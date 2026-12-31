@@ -1,6 +1,6 @@
 ---
 name: harness-supervisor
-description: 把本地编码任务交给当前 Harness 的 Worker 执行、Router 只做监督的协作流程。Router = 你正在用的 Harness 平台的编排端（如豆包、Claude、Codex 等任一），不是固定产品：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 <项目根>/.harness-supervisor/state/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
+description: 把本地编码任务交给当前 Harness 的 Worker 执行、Router 只做监督的协作流程。Router = 你当前正在使用的 Harness 平台的编排端：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker 是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 <项目根>/.harness-supervisor/state/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 Worker 干活"、"监督 Worker 执行"或要求委派本地编码任务时使用。
 ---
 
 # 驾驭 Harness（harness-supervisor，简称 hns · Router–Worker 协作）
@@ -31,13 +31,13 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 | 角色 | 是谁 | 做 | 不做 |
 |---|---|---|---|
 | **Router** | 当前 Harness 平台的编排端 | 拆有序步骤并给每步定超时；提取约束与测试点；必要时澄清；审核该步方案与测试点；给并发边界；阻塞等待并打屏进度；每步验收后决定下一步或打回；异常介入 | 重写需求；替 Worker 设计方案、写码、跑测试；指定子 Worker 数量或并行方式；通读全部日志；逐条复核测试；直接对接子 Worker |
-| **主 Worker** | CodeBuddy 主 session | 出方案、列测试点、决定并发并派子 Worker、汇总进度、统一写状态文件、实现与相关自测、写最终结论 | 让子 Worker 绕过自己直接对接 Router |
+| **主 Worker** | 当前 Harness 的主 session | 出方案、列测试点、决定并发并派子 Worker、汇总进度、统一写状态文件、实现与相关自测、写最终结论 | 让子 Worker 绕过自己直接对接 Router |
 | **子 Worker** | 主 Worker 派生的 session | 执行独立子任务，向主 Worker 汇报一句话 | 写状态文件；直接回复 Router 或用户 |
 | **轮询脚本** | `scripts/progress-poll.sh` | 读状态文件、捞未读事件、按时间排序、原子标已读、检测终态 | 理解与总结 |
 | **Harness** | `bash harness.sh` | 派发、选档、查会话文件、查进程、杀进程、压缩的唯一入口 | 判断模型能力、记历史选择 |
 | 用户 | — | 发原始需求；歧义、分歧、连续失败时做最终判断 | 定时追问进度——进度由 Router 轮询、打屏、汇报 |
 
-脚注：本文示例写的「豆包」只是当前实例；换平台即换该角色，规则不变。
+脚注：各角色对应当前 Harness 平台；换平台即换对应角色，规则不变。
 
 与领域 skill 的分工：领域 skill 定「做什么、验收标准」；hns 定「怎么派发、怎么等、怎么记状态、怎么验收格式」。自带完整 Worker 编排的 skill 只复用 hns 的选档、任务目录、进度契约与等待脚本，不重复套 18 步。
 
@@ -204,11 +204,11 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 
 ### 5.4 压缩交给引擎
 
-压缩交给 Harness / 模型自己判断（`--autocompact auto` + 引擎默认阈值），Router 不主动触发压缩；session 只按三档判据与四条合法条件决定复用还是换，不因上下文长而主动压缩。长日志一律落 `task.log` / `task.err` 文件，Router 用 `bash harness.sh result --out <file> --lines 20` 只读截断后的尾部（最多 30 行或 2KB），且长日志不作为验收标准，由 Worker 自行实现。
+压缩交给 Harness / 模型自己判断（引擎默认阈值自动压缩），Router 不主动触发压缩；session 只按三档判据与四条合法条件决定复用还是换，不因上下文长而主动压缩。长日志一律落 `task.log` / `task.err` 文件，Router 用 `bash harness.sh result --out <file> --lines 20` 只读截断后的尾部（最多 30 行或 2KB），且长日志不作为验收标准，由 Worker 自行实现。
 
 ## 6. Harness 适配层
 
-三层结构：**流程**（本 SKILL.md，平台无关）→ **平台**（`scripts/platforms/<id>/platform.sh` 提供全部默认值，选档脚本 `model-picker.sh`）→ **本机配置**（`local/local-settings.conf`，已在 `.gitignore`，只写差异）。平台上由 `PLATFORM` 决定，默认 `codebuddy`，本机可覆写；换平台不改流程文件。全部交互一律调 `bash harness.sh <子命令>`，全篇禁止直连平台命令；脚本一律以 `bash` 调用（`bash harness.sh <子命令>`），避免同步或复制后 exec 位丢失导致 Permission denied；仓库里仍保留 100755 亦不影响。
+三层结构：**流程**（本 SKILL.md，平台无关）→ **平台**（`scripts/platforms/<id>/platform.sh` 提供全部默认值，选档脚本 `model-picker.sh`）→ **本机配置**（`local/local-settings.conf`，已在 `.gitignore`，只写差异）。平台上由 `PLATFORM` 决定，以内置的 codebuddy 平台为基准实现，本机可覆写；换平台不改流程文件。全部交互一律调 `bash harness.sh <子命令>`，全篇禁止直连平台命令；脚本一律以 `bash` 调用（`bash harness.sh <子命令>`），避免同步或复制后 exec 位丢失导致 Permission denied；仓库里仍保留 100755 亦不影响。
 
 加载链：
 
@@ -427,7 +427,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 - **只收证据不收全量日志**：长日志一律落 `task.log` / `task.err` 文件，Router 用 `bash harness.sh result --out <file> --lines 20` 只读截断后的尾部，长日志不作为验收标准（见第 5 节）。
 - **模型阶梯取最低价档**：`bash harness.sh model` 实时取当前可用的最低单价档（倍率最低），不按能力挑、不缓存、不写死（见第 6 节）。
 - **session 复用收益**：换一次 session 等于重读一遍仓库，默认复用同一 session；三档判据与换 session 四条合法条件见第 5 节。
-- **压缩交给引擎**：`--autocompact auto` + 引擎默认阈值，Router 不主动触发压缩（见第 6 节）。
+- **压缩交给引擎**：引擎默认阈值自动压缩，Router 不主动触发压缩（见第 6 节）。
 
 ### 12.1 禁止运行期热改脚本
 
