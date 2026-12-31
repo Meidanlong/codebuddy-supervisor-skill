@@ -7,7 +7,7 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 
 简称 hns。
 
-本 skill 一套代码全机器通用；机器差异只允许出现在 `local/local-settings.conf`（已在 `.gitignore`），换平台不改流程。
+本 skill 一套流程全机器通用；仓库只保留通用流程、契约与模板。平台适配、命令调研结果、经验 sink 实现、本机数据与凭据只存在于 `local/`（已在 `.gitignore`），换平台或换存储不改流程。
 
 **目录**
 
@@ -208,18 +208,20 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 
 ## 6. Harness 适配层
 
-三层结构：**流程**（本 SKILL.md，平台无关）→ **平台**（`scripts/platforms/<id>/platform.sh` 提供全部默认值，选档脚本 `model-picker.sh`）→ **本机配置**（`local/local-settings.conf`，已在 `.gitignore`，只写差异）。平台上由 `PLATFORM` 决定，以内置的 codebuddy 平台为基准实现，本机可覆写；换平台不改流程文件。全部交互一律调 `bash harness.sh <子命令>`，全篇禁止直连平台命令；脚本一律以 `bash` 调用（`bash harness.sh <子命令>`），避免同步或复制后 exec 位丢失导致 Permission denied；仓库里仍保留 100755 亦不影响。
+三层结构：**流程**（本 SKILL.md，平台无关）→ **契约与模板**（`references/platform-contract.md`、`references/experience-contract.md`、`assets/`，仓库内）→ **本机实现与配置**（`local/platforms/<id>/`、`local/experience-sinks/<id>/`、`local/local-settings.conf`，全部 gitignored）。仓库不内置任何具体 harness 平台；平台上由 `PLATFORM` 决定。全部交互一律调 `bash harness.sh <子命令>`，全篇禁止直连平台命令；脚本一律以 `bash` 调用，避免 exec 位丢失导致 Permission denied。
 
 加载链：
 
-1. `PLATFORM=${PLATFORM:-codebuddy}`（脚本内默认，不落文件）
-2. source `scripts/platforms/<id>/platform.sh` → 提供全部默认值
+1. 从环境变量或 `local/local-settings.conf` 读取 `PLATFORM`（环境变量可临时覆盖；未配置则报错提示先初始化，不预设平台）
+2. source `local/platforms/<id>/platform.sh` → 提供该平台默认值与可选钩子
 3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
-4. 执行子命令
+4. 解析 CLI 路径并执行子命令
+
+**初始化（Agent 自主调研，不询问用户）**：探测本机实际使用的 harness（CLI、配置、进程）和已有经验存储，调研启动、继续会话、选档、终止进程、压缩等命令，按 `assets/platform-example.sh` 创建 `local/platforms/<id>/platform.sh`，按 `assets/experience-sink-example.sh` 创建本机 sink，再用 `scripts/init-local-settings.sh --platform <id>` 写入 `local/local-settings.conf`；验证 `info` / `compact` / `experience info`。探测失败或命令不可用就如实报告，不编造。
 
 **CLI 路径不写死**：平台适配层只声明「命令叫什么、怎么运行」，装在哪由 `scripts/resolve-command.sh` 在本机自己解析（本机配置路径 → nvm 最高版本 → PATH → 常见安装目录，可用 `HARNESS_BIN_SEARCH_DIRS` 追加目录），解析结果显示在 `info` 的 `bin=` 行；本机配置里的路径失效会自动重探、不阻断，显式 `--bin` 无效则报错退出 2。
 
-**平台固定**：`PLATFORM` 一旦在本机 `local/local-settings.conf` 写定（未写则用默认 `codebuddy`），即为本机长期默认，Router 每次开工直接按它跑，**禁止再向用户询问「用哪个平台」**。只有用户明确说要换平台时才改本机配置，改完继续，不动流程文件、不再确认。
+**平台固定**：`PLATFORM` 一旦在本机 `local/local-settings.conf` 写定，即为本机长期默认，Router 每次开工直接按它跑，**禁止再向用户询问「用哪个平台」**。只有用户明确说要换平台时才改本机配置，改完继续，不动流程文件、不再确认。
 
 八项能力 `info` / `run` / `model` / `session-file` / `ps` / `kill` / `compact` / `experience` 与新增 `limit` / `result`，子命令参数、变量契约（`PLATFORM`、`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_MODEL_LIMIT_TTL`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`、`EXPERIENCE_SINK`）、占位符与如何自接平台，见 [references/platform-contract.md](references/platform-contract.md)；本机可覆写项见 [references/local-settings.md](references/local-settings.md)。`info` 与 `run` 必须检查 `<ID>_BIN`，取不到即非 0 退出；命令细节只在契约文件，流程文件不写平台命令原文。
 
@@ -227,7 +229,7 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 
 | 子命令 | 必须做的事 | 输出 |
 |---|---|---|
-| `info` | 检查 CLI，打印 `default=` `platform=` `overrides=` `bin=`（解析出的 CLI 绝对路径） | 四行 |
+| `info` | 检查 CLI，打印 `default=none` `platform=` `overrides=` `bin=`（解析出的 CLI 绝对路径） | 四行 |
 | `run` | 按参数拼出一次非交互派发并启动，stdout/stderr 重定向到指定文件 | 无（前台执行，由外层 Bash `run_in_background: true` 托管） |
 | `model` | 输出当前可用的最低单价档 `<档id> <倍率>` | 一行 |
 | `limit` | 记 / 查撞限额的档：`--model <档id>` 记一条（带时间戳、同档覆盖、顺手清过期），`--list` 看剩余有效期 | 文本 |
@@ -235,7 +237,7 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 | `ps` | 列出运行中的会话 | 文本 |
 | `kill` | 终止指定会话 | 文本 |
 | `compact` | 说明自动压缩机制并退出 0 | 文本 |
-| `experience` | `add` 写一条本机经验、`info` 打印 sink 与落盘位置 | 文本 |
+| `experience` | `add` 写一条本机经验、`info` 打印 sink 与落盘位置、`find` 按需检索已有经验 | 文本 |
 | `result` | `--out <file> [--lines N]`，只输出日志尾部（默认 20 行） | 文本 |
 
 `run` 的必选参数：`--prompt-file` `--session` `--out` `--err`；可选：`--model`（不传时 `--model {model}` 整段省略）、`--extra`、`--dry-run`。任何子命令失败必须非 0 退出，并把原因写 stderr。
@@ -248,9 +250,7 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 bash harness.sh model                                  # 输出首档 "<档id> <倍率>"，派发只认这一行
 bash harness.sh model --list                           # 全量，按倍率升序（排障用）
 bash harness.sh model --exclude <档id1>,<档id2>        # 临时剔除，可重复给
-CB_MODEL_EXCLUDE="<档id1>,<档id2>" bash harness.sh model
 bash harness.sh model --exclude-file <path>            # 从文件读剔除清单
-CB_MODEL_EXCLUDE_FILE=<path> bash harness.sh model     # 环境变量等价写法
 ```
 
 - 限额记录（带时间戳，过期自动恢复）：撞 429 / 限额只说明这一档「此刻」不可用，额度是时间性的，所以不许永久拉黑。某档撞限额后一律用子命令记一条，不要手拼文件、不要靠记忆传 `--exclude`：
@@ -258,13 +258,13 @@ CB_MODEL_EXCLUDE_FILE=<path> bash harness.sh model     # 环境变量等价写�
   记录落在**本机层** `<skill>/local/limited.tsv`（账号级，跨项目共用、gitignored），不是项目根：限流是账号级的，每个项目各存一份既不会共享也不会有人清理。
   选档时自动读该文件，只剔除「时间戳在 `<ID>_MODEL_LIMIT_TTL` 内」的档（默认 1800 秒，可本机覆写）；超过 TTL 的记录、以及只有档 id 没有时间戳的老式记录，一律视为已过期、自动恢复参与选档，不需要任何人记得去清。`bash harness.sh limit --list` 可看每档剩余有效期。
   若限额记录把候选全剔空，选档脚本忽略限额记录、按倍率重试（stderr 说明命中了哪些档），绝不因为限额卡死任务。
-- 取数：候选集与倍率由 provider 每次实时探测；离线自测可用 `CB_MODEL_WHITELIST` 覆盖候选集。排序：先剔明确剔除（`--exclude` / `CB_MODEL_EXCLUDE` / `--exclude-file`）→ 再剔 TTL 内的限额记录 → 倍率升序 → 同倍率按 CLI 原顺序 → 读不到倍率的排最后。
+- 取数：候选集、倍率与可用环境变量由本机平台适配实时探测（具体探测方式写在本机 `local/platforms/<id>/model-picker.sh`，不属于通用流程）。排序：先剔明确剔除（`--exclude` / `--exclude-file`）→ 再剔 TTL 内的限额记录 → 倍率升序 → 同倍率按 CLI 原顺序 → 读不到倍率的排最后。
 - 退出码：0 正常；1 取不到实时白名单（不回退缓存，直接停）；2 参数/CLI 错误；3 **明确剔除**后无可用档（不派发，问用户）。限额记录剔空不返回 3，而是忽略记录重试。
 - 接进派发：`MODEL_LINE="$(bash harness.sh model)"`，`$MODEL` / `$RATE` 取同一行的两列；派发打屏与记账见第 7 节、第 4 节。
 
 ### 6.3 兼容与新增
 
-新增一个平台不改流程文件：在 `scripts/platforms/<id>/` 下实现平台默认值与选档脚本，本机差异写 `local/local-settings.conf`；细节见 [references/platform-contract.md](references/platform-contract.md)。
+新增一个平台不改流程、不提交仓库：按 `assets/platform-example.sh` 在 `local/platforms/<id>/` 创建平台适配与选档脚本，本机配置写 `local/local-settings.conf`；细节见 [references/platform-contract.md](references/platform-contract.md)。
 
 ## 7. 派发与进度契约
 
@@ -459,7 +459,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 ### 13.4 可插拔 sink
 
-走 Harness 层的 `experience` 能力；sink 由 `EXPERIENCE_SINK` 决定，默认 `local-files`（写本机 md 到 `<skill 目录>/local/experience/`）；第三方 sink 是可选覆写，不要求安装任何工具，用户可自行复写 sink，契约与写法见 [references/experience-contract.md](references/experience-contract.md)，本节正文不动。
+走 Harness 层的 `experience` 能力；sink 由 `EXPERIENCE_SINK` 决定，实现放本机 `local/experience-sinks/<id>/`（gitignored，不提交仓库），未配置时按 `local-files` 名称加载本机同名 sink；仓库只保留契约和 `assets/experience-sink-example.sh` 模板。Agent 初始化时探测本机已有经验存储（如 OpenViking）并接入本地 sink，不可用时跳过不阻塞，没有可用存储则用模板生成 `local-files` sink。写入以外还可用 `bash harness.sh experience find --query <关键词>` 按需检索既有经验。契约见 [references/experience-contract.md](references/experience-contract.md)。
 
 ## 14. 脚本
 
@@ -467,12 +467,12 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 | 脚本 | 用途 | 调用形态 |
 |---|---|---|
-| `harness.sh` | 唯一入口（加载平台默认值 → `local/local-settings.conf` 覆盖 → 解析 CLI 路径 → 子命令分发）；`limit` 写本机限额记录 `local/limited.tsv` | `bash harness.sh info`；`bash harness.sh limit --model "$MODEL"`；`bash harness.sh limit --list`；`bash harness.sh run --prompt-file "$DIR/prompt.md" --session "<业务方向名>" --out "$DIR/task.log" --err "$DIR/task.err"`；`bash harness.sh result --out <file> --lines 20` |
+| `harness.sh` | 唯一入口（读取 `local` 平台适配 → `local/local-settings.conf` 覆盖 → 解析 CLI 路径 → 子命令分发）；`limit` 写本机限额记录 `local/limited.tsv` | `bash harness.sh info`；`bash harness.sh limit --model "$MODEL"`；`bash harness.sh limit --list`；`bash harness.sh run --prompt-file "$DIR/prompt.md" --session "<业务方向名>" --out "$DIR/task.log" --err "$DIR/task.err"`；`bash harness.sh result --out <file> --lines 20` |
 | `scripts/progress-poll.sh` | 读 `progress.json`（单个文件或整个 `<项目根>/.harness-supervisor/state/` 目录）、捞未读事件并原子标已读、检测终态 | `scripts/progress-poll.sh --final-only --timeout 290 --stale 300`；`scripts/progress-poll.sh --file "<项目根>/.harness-supervisor/state/{task-id}/progress.json" --final-only --timeout 290` |
 | `scripts/ledger.sh` | 向 `<项目根>/.harness-supervisor/ledger.tsv` 追加派发阶段记录（8 列） | `scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"`；`scripts/ledger.sh end --task "$TASK_ID" --result success --note "第 N 步验收通过"` |
 | `scripts/pre-commit-scan.sh` | 提交前敏感信息扫描（真实 token 形态 / 内网域名 / 绝对 home 路径），命中即停 | `scripts/pre-commit-scan.sh` |
-| `scripts/resolve-command.sh` | CLI 路径解析（本机配置路径 → nvm 最高版本 → PATH → 常见安装目录），找不到退 2 | `bash harness.sh info` 内部调用；也可单跑 `bash scripts/resolve-command.sh --name codebuddy` |
-| `scripts/init-local-settings.sh` | 生成 `local/local-settings.conf` 初版，并自动探测本机 CLI 路径写进 `<ID>_BIN` | `scripts/init-local-settings.sh [--force] [--platform <id>]` |
+| `scripts/resolve-command.sh` | CLI 路径解析（本机配置路径 → nvm 最高版本 → PATH → 常见安装目录），找不到退 2 | `bash harness.sh info` 内部调用；也可单跑 `bash scripts/resolve-command.sh --name <CLI名>` |
+| `scripts/init-local-settings.sh` | 按初始化探测结果生成 `local/local-settings.conf` 初版（必须传 `--platform`，不预设平台），探测本机 CLI 路径写进 `<ID>_BIN`，可选写 `--experience-sink` | `bash scripts/init-local-settings.sh --platform <id> [--cli <命令名>] [--experience-sink <id>] [--force]` |
 
 - 轮询脚本参数：`--file` / `--dir`（默认 `<项目根>/.harness-supervisor/state/`）、`--interval`（默认 5）、`--timeout`（Router 每步调用必须显式传 ≤290）、`--stale`（默认 300，0 关闭）、`--once`、`--final-only`。输出与返回码 0 / 2（`TIMEOUT=`）/ 3（`STALE=`）/ 4（`NO_TASK`）见第 7 节、第 3 节。
 - Harness 层只列入口 `bash harness.sh`（8 项能力 + `limit` + `result`），目录结构、能力与选档口径见第 6 节、[references/platform-contract.md](references/platform-contract.md)。

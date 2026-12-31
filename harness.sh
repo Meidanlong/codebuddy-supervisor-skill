@@ -4,7 +4,17 @@
 set -u
 
 export ROOT="$(cd "$(dirname "$0")" && pwd)"
-PLATFORM="${PLATFORM:-codebuddy}"
+LOCAL_SETTINGS="$ROOT/local/local-settings.conf"
+
+# 平台由本机配置决定；环境变量 PLATFORM 可临时覆盖。仓库不内置任何平台实现。
+PLATFORM_FORCE="${PLATFORM-}"
+if [ -z "${PLATFORM-}" ] && [ -f "$LOCAL_SETTINGS" ]; then
+  PLATFORM="$( set +u; . "$LOCAL_SETTINGS" >/dev/null 2>&1; printf '%s' "${PLATFORM-}" )"
+fi
+if [ -z "${PLATFORM-}" ]; then
+  printf '未配置 PLATFORM：请先完成本机初始化（检测 harness、调研命令并写入 local/local-settings.conf）\n' >&2
+  exit 2
+fi
 export PLATFORM
 
 case "$PLATFORM" in
@@ -15,9 +25,10 @@ case "$PLATFORM" in
 esac
 PFX="$(printf '%s' "$PLATFORM" | tr '[:lower:]-' '[:upper:]_')"
 
-PLATFORM_SH="$ROOT/scripts/platforms/$PLATFORM/platform.sh"
+# 平台适配只从本机 local/platforms 加载，不随仓库提交
+PLATFORM_SH="$ROOT/local/platforms/$PLATFORM/platform.sh"
 if [ ! -f "$PLATFORM_SH" ]; then
-  printf '未找到平台定义: %s（可设置 PLATFORM）\n' "$PLATFORM_SH" >&2
+  printf '未找到本机平台定义: %s（初始化时按 assets/platform-example.sh 创建，不提交仓库）\n' "$PLATFORM_SH" >&2
   exit 2
 fi
 # shellcheck disable=SC1090
@@ -32,10 +43,13 @@ for v in $CONTRACT_VARS; do
   snap_var "$v"
 done
 
-LOCAL_SETTINGS="$ROOT/local/local-settings.conf"
 if [ -f "$LOCAL_SETTINGS" ]; then
   # shellcheck disable=SC1090
   source "$LOCAL_SETTINGS"
+fi
+if [ -n "$PLATFORM_FORCE" ]; then
+  PLATFORM="$PLATFORM_FORCE"
+  PFX="$(printf '%s' "$PLATFORM" | tr '[:lower:]-' '[:upper:]_')"
 fi
 
 # 命令解析：本机装在哪由脚本自己找，不要求本机配置里写死路径。
@@ -76,7 +90,7 @@ usage() {
   ps            列出运行中的会话
   kill          终止指定会话 <id>
   compact       说明自动压缩机制
-  experience    本机经验沉淀（add / info）
+  experience    本机经验沉淀（add / info / find）
   result        只输出日志尾部 N 行（--out <file> [--lines 20]）
 EOF
 }
@@ -97,7 +111,7 @@ check_cli() {
 
 h_info() {
   check_cli || return $?
-  printf 'default=codebuddy\n'
+  printf 'default=none\n'
   printf 'platform=%s\n' "$PLATFORM"
   printf 'overrides=%s\n' "${OVERRIDES:-none}"
   printf 'bin=%s\n' "$CLI_BIN"
@@ -185,13 +199,14 @@ h_model() {
   if [ -n "$picker" ]; then
     [ -f "$picker" ] || picker="$ROOT/$picker"
     if [ -f "$picker" ]; then
-      local -a margs=("$@")
+      local -a margs=()
+      [ $# -gt 0 ] && margs=("$@")
       local has_exclude=0 a
       for a in "$@"; do
         case "$a" in --exclude|--exclude=*) has_exclude=1 ;; esac
       done
       if [ -n "$blacklist" ] && [ "$has_exclude" -eq 0 ]; then
-        margs=(--exclude "$blacklist" "${margs[@]}")
+        margs=(--exclude "$blacklist" ${margs[@]+"${margs[@]}"})
       fi
       eval "export ${PFX}_BIN=\"\${${PFX}_BIN-}\""
       eval "export ${PFX}_MODEL_FALLBACK=\"\${${PFX}_MODEL_FALLBACK-}\""
@@ -224,7 +239,9 @@ h_limit() {
     ''|*[!0-9]*) printf '%s 需为正整数秒\n' "$ttl_var" >&2; return 2 ;;
   esac
   now="$(date +%s)"
-  limited="${CB_MODEL_LIMIT_FILE:-$ROOT/local/limited.tsv}"
+  local limit_file_var="${PFX}_MODEL_LIMIT_FILE"
+  eval "limited=\"\${$limit_file_var-}\""
+  [ -n "${limited:-}" ] || limited="${CB_MODEL_LIMIT_FILE:-$ROOT/local/limited.tsv}"
 
   if [ "$do_list" -eq 1 ]; then
     if [ ! -f "$limited" ]; then
@@ -283,9 +300,12 @@ h_session_file() {
       return 1
     }
   fi
-  local slug
-  slug="$(printf '%s' "$project_root" | tr '/' '-' | sed 's/^-//')"
-  printf '%s\n' "$HOME/.codebuddy/projects/$slug/$session.jsonl"
+  if declare -F platform_session_file >/dev/null 2>&1; then
+    platform_session_file "$session" "$project_root"
+  else
+    printf '当前平台未实现 platform_session_file 钩子\n' >&2
+    return 1
+  fi
 }
 
 h_ps() {
@@ -307,15 +327,19 @@ h_kill() {
 }
 
 h_compact() {
-  printf '由 --autocompact auto 自动压缩，无需手动触发\n'
+  if declare -F platform_compact >/dev/null 2>&1; then
+    platform_compact
+  else
+    printf '压缩由当前 harness 引擎自动处理，无需手动触发\n'
+  fi
 }
 
 h_experience() {
   local sink_var="EXPERIENCE_SINK"
   eval "sink=\"\${$sink_var-}\""
   sink="${sink:-local-files}"
-  local sink_sh="$ROOT/scripts/experience-sinks/$sink/experience-sink.sh"
-  [ -f "$sink_sh" ] || { printf '未找到 experience sink: %s\n' "$sink" >&2; return 2; }
+  local sink_sh="$ROOT/local/experience-sinks/$sink/experience-sink.sh"
+  [ -f "$sink_sh" ] || { printf '未找到本机 experience sink: %s（按 assets/experience-sink-example.sh 在 local/experience-sinks/%s/ 创建，不提交仓库）\n' "$sink_sh" "$sink" >&2; return 2; }
   # shellcheck disable=SC1090
   source "$sink_sh"
   local sub="${1:-}"
@@ -323,6 +347,14 @@ h_experience() {
   case "$sub" in
     add)  sink_add "$@" ;;
     info) sink_info "$@" ;;
+    find)
+      if declare -F sink_find >/dev/null 2>&1; then
+        sink_find "$@"
+      else
+        printf '当前 sink 不支持 find: %s\n' "$sink" >&2
+        return 1
+      fi
+      ;;
     *) printf '未知 experience 子命令: %s\n' "$sub" >&2; usage; return 1 ;;
   esac
 }

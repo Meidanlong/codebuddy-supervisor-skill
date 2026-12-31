@@ -10,9 +10,9 @@
 #      /opt/homebrew/bin、/usr/local/bin、/opt/local/bin、$HARNESS_BIN_SEARCH_DIRS）
 #
 # 用法:
-#   bash scripts/resolve-command.sh --name codebuddy
-#   bash scripts/resolve-command.sh --name codebuddy --hint /path/to/codebuddy
-#   bash scripts/resolve-command.sh --name codebuddy --hint stale/path   # 失效则自动重探
+#   bash scripts/resolve-command.sh --name <CLI命令名>
+#   bash scripts/resolve-command.sh --name <CLI命令名> --hint /path/to/<cli>
+#   bash scripts/resolve-command.sh --name <CLI命令名> --hint stale/path   # 失效则自动重探
 # 退出码: 0 找到（stdout 一行绝对路径）；2 找不到（stderr 说明原因）
 # 环境变量: HARNESS_BIN_SEARCH_DIRS（冒号分隔的额外探测目录，可选）
 

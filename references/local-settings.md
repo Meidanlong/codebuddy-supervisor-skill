@@ -1,19 +1,30 @@
 # 本机配置（local-settings）
 
-本机差异只允许出现在 `local/local-settings.conf`（gitignored），不进仓库。模板见 [assets/local-settings.template.conf](../assets/local-settings.template.conf)，可用 `scripts/init-local-settings.sh` 生成初版。
+本机差异与实现只允许出现在 `local/`（gitignored），不进仓库：
 
-## 能写什么
+- `local/local-settings.conf`：本机选择与覆写
+- `local/platforms/<id>/`：所选 harness 的平台适配、选档脚本与辅助脚本
+- `local/experience-sinks/<id>/`：经验存储实现
+- `local/experience/`：经验数据；`local/limited.tsv`：限额记录；其他运行日志与缓存
 
-只写与 `scripts/platforms/<id>/platform.sh` 默认值不同的变量，未改动项不要写：
+模板见 [assets/local-settings.template.conf](../assets/local-settings.template.conf) 与 [assets/platform-example.sh](../assets/platform-example.sh)。初始化由 Agent 探测本机 harness 和命令后生成并写入，不预设平台、不询问用户。
 
-- `PLATFORM`（写定后即本机长期默认，Router 不再每次询问；只有用户明确要求换平台才改，也可用环境变量临时切换）
-- `<ID>_BIN`（**通常不用写**：命令在 PATH 或常见安装目录里就能自动解析；写了失效也会自动重探）、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_MODEL_LIMIT_TTL`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`
-- `EXPERIENCE_SINK`
+## local-settings.conf 能写什么
 
-模板里所有行默认注释，直接复制即「无覆写」（`harness.sh info` 的 `overrides=none`）。取消注释并赋值后，`info` 会列出命中的变量名。
+- `PLATFORM`（必填，对应 `local/platforms/<id>/platform.sh`；写定后为本机长期默认，只有用户明确要求换平台才改）
+- 平台变量：`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_MODEL_LIMIT_TTL`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`（`<ID>` 为平台 id 大写、连字符转下划线）
+- `EXPERIENCE_SINK`（对应 `local/experience-sinks/<id>/`）
+
+只写与平台适配默认值不同的项。模板里所有行默认注释。
 
 ## 占位符规则
 
-`<ID>_RUN_TEMPLATE` 与 `<ID>_KILL_COMMAND` 只支持四个占位符：`{bin}` `{model}` `{prompt}` `{session}`。`run` 不传 `--model` 时，`--model {model}` 整段省略，因此模板中的模型片段请写成 `--model {model}` 或 `--model={model}`。值中不要写公司内网地址、真实本机路径或真实 token；本机路径用占位符 `<本机 CLI 路径>` 替换后再填实际值。
+`<ID>_RUN_TEMPLATE` 与 `<ID>_KILL_COMMAND` 只支持四个占位符：`{bin}` `{model}` `{prompt}` `{session}`。`run` 不传 `--model` 时，`--model {model}` 或 `--model={model}` 整段省略。
 
-加载顺序见 [platform-contract.md](platform-contract.md)。
+## 平台与 sink 的实现位置
+
+- 平台适配：`local/platforms/<id>/platform.sh`，定义平台默认值与可选钩子 `platform_session_file` / `platform_compact`。
+- 选档脚本：`local/platforms/<id>/model-picker.sh`，输出 `<档id> <倍率>`。
+- 经验 sink：`local/experience-sinks/<id>/experience-sink.sh`，实现 `sink_info` / `sink_add`，可选 `sink_find`。
+
+这些实现都与具体机器/平台相关，禁止提交到仓库。加载顺序见 [platform-contract.md](platform-contract.md)。
