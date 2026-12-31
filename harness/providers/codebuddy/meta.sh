@@ -39,7 +39,7 @@ h_run() {
 h_model() {
   local dir
   dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  "$dir/model.sh" "$@"
+  bash "$dir/model.sh" "$@"
 }
 
 h_session_file() {

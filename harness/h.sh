@@ -24,7 +24,7 @@ case "$CMD" in
       h_model "$@"
     else
       [ -f "$PROV/model.sh" ] || { printf 'model.sh 不存在: %s\n' "$ID" >&2; exit 2; }
-      "$PROV/model.sh" "$@"
+      bash "$PROV/model.sh" "$@"
     fi
     ;;
   experience)
