@@ -1,6 +1,6 @@
 ---
 name: harness-supervisor
-description: 把本地编码任务交给当前 Harness 的 Worker 执行、豆包只做监督的协作流程。豆包是 Router：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 .cbs/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
+description: 把本地编码任务交给当前 Harness 的 Worker 执行、Router 只做监督的协作流程。Router = 你正在用的 Harness 平台的编排端（如豆包、Claude、Codex 等任一），不是固定产品：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 .cbs/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
 ---
 
 # 驾驭 Harness（harness-supervisor，简称 hns · Router–Worker 协作）
@@ -28,12 +28,14 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、豆�
 
 | 角色 | 是谁 | 做 | 不做 |
 |---|---|---|---|
-| **Router** | 豆包 | 拆有序步骤并给每步定超时；提取约束与测试点；必要时澄清；审核该步方案与测试点；给并发边界；阻塞等待并打屏进度；每步验收后决定下一步或打回；异常介入 | 重写需求；替 Worker 设计方案、写码、跑测试；指定子 Worker 数量或并行方式；通读全部日志；逐条复核测试；直接对接子 Worker |
+| **Router** | 当前 Harness 平台的编排端 | 拆有序步骤并给每步定超时；提取约束与测试点；必要时澄清；审核该步方案与测试点；给并发边界；阻塞等待并打屏进度；每步验收后决定下一步或打回；异常介入 | 重写需求；替 Worker 设计方案、写码、跑测试；指定子 Worker 数量或并行方式；通读全部日志；逐条复核测试；直接对接子 Worker |
 | **主 Worker** | CodeBuddy 主 session | 出方案、列测试点、决定并发并派子 Worker、汇总进度、统一写状态文件、实现与相关自测、写最终结论 | 让子 Worker 绕过自己直接对接 Router |
 | **子 Worker** | 主 Worker 派生的 session | 执行独立子任务，向主 Worker 汇报一句话 | 写状态文件；直接回复 Router 或用户 |
 | **轮询脚本** | `scripts/progress_poll.sh` | 读状态文件、捞未读事件、按时间排序、原子标已读、检测终态 | 理解与总结 |
 | **Harness** | `harness/h.sh` | 派发、选档、查会话文件、查进程、杀进程、压缩的唯一入口 | 判断模型能力、记历史选择 |
 | 用户 | — | 发原始需求；歧义、分歧、连续失败时做最终判断 | 定时追问进度——进度由 Router 轮询、打屏、汇报 |
+
+脚注：本文示例写的「豆包」只是当前实例；换平台即换该角色，规则不变。
 
 与领域 skill 的分工：领域 skill 定「做什么、验收标准」；hns 定「怎么派发、怎么等、怎么记状态、怎么验收格式」。自带完整 Worker 编排的 skill 只复用 hns 的选档、任务目录、进度契约与等待脚本，不重复套 18 步。
 

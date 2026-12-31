@@ -1,6 +1,6 @@
 # 驾驭 Harness（hns）
 
-Router–Worker 路由协作 skill：豆包是 Router（需求对齐、方案与测试点审核、拆步定超时、串行派发、异常复核），当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者（出方案、写代码、跑测试，内部自行决定并行）。换引擎只改 `harness/current` 一行与 `harness/providers/<id>/`，流程文件不改。每个任务的进度落 `.cbs/{task-id}/progress.json`，轮询脚本阻塞捞未读事件；每步收尾写 `handoff.md` 交接，`ledger.tsv` 记跨任务派发账本，`limited.txt` 记撞限额的档。
+Router–Worker 路由协作 skill：Router 是当前 Harness 平台的编排端（需求对齐、方案与测试点审核、拆步定超时、串行派发、异常复核），当前 Harness 平台的 Worker（现为 CodeBuddy）是唯一执行端（出方案、写代码、跑测试，内部自行决定并行）。换引擎只改 `harness/current` 一行与 `harness/providers/<id>/`，流程文件不改。每个任务的进度落 `.cbs/{task-id}/progress.json`，轮询脚本阻塞捞未读事件；每步收尾写 `handoff.md` 交接，`ledger.tsv` 记跨任务派发账本，`limited.txt` 记撞限额的档。
 
 完整规范见 [SKILL.md](SKILL.md)（14 节）。
 
