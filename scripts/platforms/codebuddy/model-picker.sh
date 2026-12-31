@@ -9,6 +9,7 @@
 #   model-picker.sh --exclude <档id1>,<档id2>
 #                              # 黑名单：命中即从候选里剔除，可重复给多次，
 #                              # 也可用 CB_MODEL_EXCLUDE="<档id1>,<档id2>" 环境变量传入。
+#   model-picker.sh --bin <path>   # 显式指定 CLI 路径；优先级 --bin > CODEBUDDY_BIN > "codebuddy"
 #   model-picker.sh --exclude-file <path>
 #                              # 从文件读剔除清单（一行一个档 id，# 开头为注释，空行忽略）
 #                              # 也可用 CB_MODEL_EXCLUDE_FILE=<path> 环境变量传入。
@@ -17,15 +18,17 @@
 #                              # 与 --exclude 命中的档合并且去重剔除。
 #
 # 数据来源（每次实时，不读缓存）:
-#   1. 候选集: `codebuddy --help` 里 `--model` 行的 "Currently supported: (...)"
+#   1. 候选集: 由 <ID>_BIN（codebuddy 平台即 CODEBUDDY_BIN）定位的 CLI --help 里
+#      `--model` 行的 "Currently supported: (...)"；不假设 PATH 里有该命令。
 #      可用 CB_MODEL_WHITELIST="<档id1>,<档id2>" 覆盖，仅用于离线自测。
 #   2. 倍率:   ~/.codebuddy/local_storage/entry_*.info 里 models[].credits，
 #      形如 "x<倍率> credits"；读不到倍率的模型排最后。
 #
 # 规则: 先按黑名单（含 exclude-file）剔除，再按倍率升序，同倍率按 CLI 白名单原顺序；
-#       候选集取不到 → 退出码 1，不回退到任何本地缓存的模型名；
-#       黑名单把候选全剔光 → 退出码 3。
-# 退出码: 0 正常；1 取不到候选集；2 参数错误；3 黑名单过滤后无可用模型
+#       bin 不存在/不可执行 → 退出码 2 并提示可设 <ID>_BIN 或 --bin；
+#       候选集取不到 → 有 <ID>_MODEL_FALLBACK 时输出 "<fallback> unknown" 退出 0，
+#       否则退出码 1 并说明原因；黑名单把候选全剔光 → 退出码 3。
+# 退出码: 0 正常或走兜底；1 取不到候选集且无兜底；2 参数/bin 错误；3 黑名单过滤后无可用模型
 #
 # ===USAGE-END===
 
@@ -36,22 +39,41 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 args = sys.argv[1:]
 if any(a in ("-h", "--help") for a in args):
-    print("用法: model-picker.sh [--list | --top N] [--exclude id1,id2 ...] [--exclude-file path]")
+    print("用法: model-picker.sh [--bin path] [--list | --top N] [--exclude id1,id2 ...] [--exclude-file path]")
     sys.exit(0)
 
+# <ID> 由 PLATFORM 推导，codebuddy 平台即 CODEBUDDY
+PFX = os.environ.get("PLATFORM", "codebuddy").upper().replace("-", "_")
+BIN_VAR = PFX + "_BIN"
+FALLBACK_VAR = PFX + "_MODEL_FALLBACK"
+
 MODE, TOP = "first", 1
+BIN_ARG = ""
 EXCLUDE = set(m.strip() for m in os.environ.get("CB_MODEL_EXCLUDE", "").split(",") if m.strip())
 EXCLUDE_FILE = os.environ.get("CB_MODEL_EXCLUDE_FILE", "")
 EXPLICIT_FILE = bool(EXCLUDE_FILE)
 i = 0
 while i < len(args):
     a = args[i]
-    if a == "--list":
+    if a == "--bin" or a.startswith("--bin="):
+        if a.startswith("--bin="):
+            BIN_ARG = a.split("=", 1)[1]
+        else:
+            if i + 1 >= len(args):
+                print("--bin 需要一个 CLI 路径", file=sys.stderr)
+                sys.exit(2)
+            BIN_ARG = args[i + 1]
+            i += 1
+        if not BIN_ARG:
+            print("--bin 需要一个 CLI 路径", file=sys.stderr)
+            sys.exit(2)
+    elif a == "--list":
         MODE = "list"
     elif a == "--top":
         if i + 1 >= len(args) or not args[i + 1].isdigit():
@@ -101,12 +123,22 @@ elif EXPLICIT_FILE:
     print("exclude-file 不存在: %s" % EXCLUDE_FILE, file=sys.stderr)
     sys.exit(2)
 
-# ---- 1. 候选集：实时白名单 ----
+# ---- 1. 解析 bin：--bin > <ID>_BIN > 默认命令名；不假设 PATH 里有 ----
+bin_name = BIN_ARG or os.environ.get(BIN_VAR, "").strip() or "codebuddy"
+if os.path.sep in bin_name:
+    bin_path = bin_name if (os.path.isfile(bin_name) and os.access(bin_name, os.X_OK)) else None
+else:
+    bin_path = shutil.which(bin_name)
+if not bin_path:
+    print("未找到 CLI: %s，可设置 %s 或 --bin" % (bin_name, BIN_VAR), file=sys.stderr)
+    sys.exit(2)
+
+# ---- 1.1 候选集：实时白名单 ----
 raw = os.environ.get("CB_MODEL_WHITELIST", "").strip()
 if not raw:
     try:
         out = subprocess.run(
-            ["codebuddy", "--help"],
+            [bin_path, "--help"],
             capture_output=True, text=True, timeout=30,
         ).stdout
     except Exception:
@@ -117,8 +149,17 @@ if not raw:
 
 ids = [x.strip() for x in raw.split(",") if x.strip()]
 if not ids:
-    print("取不到 codebuddy 实时模型白名单（--help 无 Currently supported）", file=sys.stderr)
-    sys.exit(1)
+    fallback = os.environ.get(FALLBACK_VAR, "").strip()
+    if not fallback:
+        print(
+            "取不到实时模型白名单（%s --help 无 Currently supported），且未设置 %s；"
+            "无法提供档位，不编造模型或倍率。可设置 %s 或 --bin 后重试" % (bin_path, FALLBACK_VAR, BIN_VAR),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print("取不到实时模型白名单，使用兜底档（可通过 %s 调整）" % FALLBACK_VAR, file=sys.stderr)
+    print("%s unknown" % fallback)
+    sys.exit(0)
 
 # ---- 1.1 剔除黑名单（--exclude / CB_MODEL_EXCLUDE / exclude-file 合并；不在白名单里的名字静默忽略）----
 if EXCLUDE:

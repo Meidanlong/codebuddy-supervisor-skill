@@ -15,7 +15,7 @@
 |---|---|---|
 | `info` | 检查 CLI，打印默认平台、实际平台、命中的覆写变量 | 三行文本 |
 | `run` | 按变量契约拼出一次非交互派发并启动；`--model` 可选，省略时整段去掉 `--model` 片段；`--dry-run` 只打印拼装命令 | 无（前台执行，由外层托管） |
-| `model` | 有 `<ID>_MODEL_PICKER` 则走 picker，否则输出 `<ID>_MODEL_FALLBACK` 兜底档 | 一行 `<档id> <倍率>` |
+| `model` | 有 `<ID>_MODEL_PICKER` 则走 picker，否则输出 `<ID>_MODEL_FALLBACK` 兜底档；picker 必须通过 `<ID>_BIN` 取 bin（支持 `--bin` 显式指定，优先级 `--bin` > 环境变量 > 默认命令名），不得假设 PATH 里有 | 一行 `<档id> <倍率>` |
 | `session-file` | 输出该 session 的会话落盘文件绝对路径；`--project-root` 显式给根，默认 `git rev-parse --show-toplevel`，失败报错 | 一行路径 |
 | `ps` | 按 `<ID>_PROCESS_MATCH` 列出运行中的会话 | 文本 |
 | `kill` | 按 `<ID>_KILL_COMMAND` 终止指定会话 | 文本 |
@@ -23,7 +23,7 @@
 | `experience` | 本机经验沉淀：`add` 写一条、`info` 打印当前 sink 与落盘位置（见 [experience-contract.md](experience-contract.md)） | 文本 |
 | `result` | `--out <file> [--lines 20]`，只输出日志尾部 N 行 | 文本 |
 
-`run` 的必选参数：`--prompt-file` `--session` `--out` `--err`；可选：`--model` `--extra` `--dry-run`。任何子命令失败必须非 0 退出，并把原因写 stderr；无参数或未知子命令打印 usage 并退出码 1。
+`run` 的必选参数：`--prompt-file` `--session` `--out` `--err`；可选：`--model` `--extra` `--dry-run`。任何子命令失败必须非 0 退出，并把原因写 stderr；无参数或未知子命令打印 usage 并退出码 1。picker 的 bin 不存在或不可执行时提示可设 `<ID>_BIN` 或 `--bin` 并退出码 2；取不到实时白名单时若有 `<ID>_MODEL_FALLBACK` 则输出 `<fallback> unknown` 并退出 0，否则退出码 1 并说明原因。
 
 ## 变量契约
 

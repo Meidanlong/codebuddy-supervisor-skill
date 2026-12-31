@@ -178,12 +178,18 @@ h_model() {
       if [ -n "$blacklist" ] && [ "$has_exclude" -eq 0 ]; then
         margs=(--exclude "$blacklist" "${margs[@]}")
       fi
+      eval "export ${PFX}_BIN=\"\${${PFX}_BIN-}\""
+      eval "export ${PFX}_MODEL_FALLBACK=\"\${${PFX}_MODEL_FALLBACK-}\""
       HNS_REPO_ROOT="$ROOT" bash "$picker" "${margs[@]+"${margs[@]}"}"
       return $?
     fi
     printf '未找到选档脚本: %s，使用兜底档\n' "$picker" >&2
   fi
-  printf '%s\n' "${fallback:-default x9.99}"
+  if [ -z "$fallback" ]; then
+    printf '未找到选档脚本: %s，且未设置 %s；无法提供档位，不编造模型或倍率\n' "$picker" "$fallback_var" >&2
+    return 1
+  fi
+  printf '%s\n' "$fallback"
   return 0
 }
 
