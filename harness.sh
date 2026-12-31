@@ -23,7 +23,7 @@ fi
 # shellcheck disable=SC1090
 source "$PLATFORM_SH"
 
-CONTRACT_VARS="PLATFORM ${PFX}_BIN ${PFX}_RUN_TEMPLATE ${PFX}_MODEL_PICKER ${PFX}_MODEL_BLACKLIST ${PFX}_MODEL_FALLBACK ${PFX}_PROCESS_MATCH ${PFX}_KILL_COMMAND EXPERIENCE_SINK"
+CONTRACT_VARS="PLATFORM ${PFX}_BIN ${PFX}_RUN_TEMPLATE ${PFX}_MODEL_PICKER ${PFX}_MODEL_BLACKLIST ${PFX}_MODEL_FALLBACK ${PFX}_MODEL_LIMIT_TTL ${PFX}_PROCESS_MATCH ${PFX}_KILL_COMMAND EXPERIENCE_SINK"
 
 snap_var() {
   eval "SNAP_$1=\"\${$1-}\""
@@ -71,6 +71,7 @@ usage() {
   info          打印 default / platform / overrides / bin 四行（bin 为本机解析出的 CLI 绝对路径）
   run           拼装并派发一次非交互任务（--prompt-file --session --out --err [--model] [--extra] [--dry-run]）
   model         输出当前可用最低单价档（有 picker 走 picker，否则兜底档）
+  limit         记 / 查限额档：--model <档id> 记一条（带时间戳），--list 看有效期
   session-file  输出会话落盘文件绝对路径（--session <id> [--project-root <path>]）
   ps            列出运行中的会话
   kill          终止指定会话 <id>
@@ -207,6 +208,62 @@ h_model() {
   return 0
 }
 
+h_limit() {
+  local model="" do_list=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --model) model="${2:-}"; shift 2 ;;
+      --list)  do_list=1; shift ;;
+      *) printf '未知参数: %s\n' "$1" >&2; return 1 ;;
+    esac
+  done
+  local ttl_var="${PFX}_MODEL_LIMIT_TTL" ttl now limited
+  eval "ttl=\"\${$ttl_var-}\""
+  ttl="${ttl:-1800}"
+  case "$ttl" in
+    ''|*[!0-9]*) printf '%s 需为正整数秒\n' "$ttl_var" >&2; return 2 ;;
+  esac
+  now="$(date +%s)"
+  limited="${CB_MODEL_LIMIT_FILE:-$ROOT/local/limited.tsv}"
+
+  if [ "$do_list" -eq 1 ]; then
+    if [ ! -f "$limited" ]; then
+      printf '无限额记录: %s\n' "$limited"
+      return 0
+    fi
+    awk -F'\t' -v now="$now" -v ttl="$ttl" '
+      /^[[:space:]]*#/ { print $0; next }
+      NF == 0 { next }
+      {
+        ts = ($2 == "" ? 0 : $2 + 0)
+        if (ts > 0 && now - ts < ttl) printf "%s\teffective %ds left\n", $1, ttl - (now - ts)
+        else printf "%s\texpired（下次选档自动恢复）\n", $1
+      }' "$limited"
+    return 0
+  fi
+
+  [ -n "$model" ] || { printf 'limit 缺少 --model <档id>，或加 --list 查看现有记录\n' >&2; return 1; }
+
+  mkdir -p "$ROOT/local" || return 1
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/hns-limit.XXXXXX")" || return 1
+  if [ -f "$limited" ]; then
+    awk -F'\t' -v id="$model" -v now="$now" -v ttl="$ttl" '
+      /^[[:space:]]*#/ { print $0; next }
+      NF == 0 { next }
+      {
+        ts = ($2 == "" ? 0 : $2 + 0)
+        if ($1 == id) next
+        if (ts > 0 && now - ts < ttl) print $1 "\t" $2
+      }' "$limited" > "$tmp" || { rm -f "$tmp"; return 1; }
+  else
+    : > "$tmp" || return 1
+  fi
+  printf '%s\t%s\n' "$model" "$now" >> "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$limited" || return 1
+  printf 'recorded %s\t%s（TTL %ss 内不选它，过期自动恢复）\n' "$model" "$now" "$ttl"
+}
+
 h_session_file() {
   local session="" project_root=""
   while [ $# -gt 0 ]; do
@@ -294,6 +351,7 @@ case "$CMD" in
   info)          h_info "$@" ;;
   run)           h_run "$@" ;;
   model)         h_model "$@" ;;
+  limit)         h_limit "$@" ;;
   session-file)  h_session_file "$@" ;;
   ps)            h_ps "$@" ;;
   kill)          h_kill "$@" ;;

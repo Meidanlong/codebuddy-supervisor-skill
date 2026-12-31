@@ -26,13 +26,14 @@
 - 反过来的例外：显式 `--bin` 指定的路径不可用时报错退出 2，不做替换——显式参数必须说话算数。
 - 自动解析不算「本机覆写」，`overrides` 只列真正写了不同值的变量。
 
-## 八项能力 + result
+## 八项能力 + limit + result
 
 | 子命令 | 必须做的事 | 输出 |
 |---|---|---|
 | `info` | 检查 CLI，打印默认平台、实际平台、命中的覆写变量、解析出的 CLI 路径 | 四行文本 |
 | `run` | 按变量契约拼出一次非交互派发并启动；`--model` 可选，省略时整段去掉 `--model` 片段；`--dry-run` 只打印拼装命令 | 无（前台执行，由外层托管） |
 | `model` | 有 `<ID>_MODEL_PICKER` 则走 picker，否则输出 `<ID>_MODEL_FALLBACK` 兜底档；picker 必须通过 `<ID>_BIN` 取 bin（支持 `--bin` 显式指定，优先级 `--bin` > 环境变量 > 默认命令名），不得假设 PATH 里有 | 一行 `<档id> <倍率>` |
+| `limit` | 记 / 查撞限额的档：`--model <档id>` 写一条 `<档id><TAB><epoch 秒>`（同档覆盖、顺手清过期），`--list` 打印每档剩余有效期 | 文本 |
 | `session-file` | 输出该 session 的会话落盘文件绝对路径；`--project-root` 显式给根，默认 `git rev-parse --show-toplevel`，失败报错 | 一行路径 |
 | `ps` | 按 `<ID>_PROCESS_MATCH` 列出运行中的会话 | 文本 |
 | `kill` | 按 `<ID>_KILL_COMMAND` 终止指定会话 | 文本 |
@@ -54,6 +55,7 @@
 | `<ID>_MODEL_PICKER` | 选档脚本路径（相对仓库根或绝对路径），可为空 |
 | `<ID>_MODEL_BLACKLIST` | 逗号分隔的排除档 id，非空时透传给 picker |
 | `<ID>_MODEL_FALLBACK` | 无 picker 时的兜底档 `<档id> <倍率>` |
+| `<ID>_MODEL_LIMIT_TTL` | 限额记录的有效期秒数（默认 1800）。撞限额的档只在这段时间内被跳过，过后自动恢复；记录文件是本机层 `local/limited.tsv`（账号级，可用 `CB_MODEL_LIMIT_FILE` 改） |
 | `<ID>_PROCESS_MATCH` | `ps` 用的进程匹配串 |
 | `<ID>_KILL_COMMAND` | `kill` 命令模板，占位符 `{bin}` `{session}` |
 | `EXPERIENCE_SINK` | experience sink id，对应 `scripts/experience-sinks/<id>/` |
@@ -66,6 +68,7 @@
 
 1. **派发（`run`）**：给定 prompt 文件、会话 id、可选模型与输出/错误路径，非交互执行一次，把 stdout / stderr 重定向到指定文件，并落 `rc=` 退出码；不传模型时整段省略模型参数，仍能派发。
 2. **选档（`model`）**：输出当前可用最低单价档 `<档> <倍率>` 一行；支持 `--list` / `--exclude` / `--exclude-file`；无选档脚本时输出兜底档。
+2.1 **限额记录（`limit`）**：能记 `/ 查`撞限额的档，记录必须带时间戳并按 `<ID>_MODEL_LIMIT_TTL` 自然过期（不许永久拉黑），落本机层、账号级共用；剔除后若候选全空，必须忽略限额记录重试而不是报无档。
 3. **会话文件定位（`session-file`）**：给定 `--session` 与 `--project-root`（或 git 根），输出会话落盘文件绝对路径一行；不拼 `$PWD`。
 4. **查进程（`ps`）**：按 `<ID>_PROCESS_MATCH` 列出运行中的会话。
 5. **结束进程（`kill`）**：按 `<ID>_KILL_COMMAND` 终止指定会话。

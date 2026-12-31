@@ -1,6 +1,6 @@
 # 驾驭 Harness（hns）
 
-Router–Worker 路由协作 skill：Router 是当前 Harness 平台的编排端（需求对齐、方案与测试点审核、拆步定超时、串行派发、异常复核），当前 Harness 平台的 Worker 是唯一执行端（出方案、写代码、跑测试，内部自行决定并行）。本 skill 一套代码全机器通用；平台上由 `PLATFORM` 决定，默认 `codebuddy`，本机可覆写；换平台不改流程，机器差异只在 `local/local-settings.conf`（已在 `.gitignore`）。每个任务的进度落 `<项目根>/.harness-supervisor/state/{task-id}/progress.json`，轮询脚本阻塞捞未读事件；每步收尾写 `handoff.md` 交接，`ledger.tsv` 记跨任务派发账本，`limited.txt` 记撞限额的档。确认结果一律用 `bash harness.sh result --out <file> --lines 20`，禁止 `cat` 任务日志；提交前必须跑 `scripts/pre-commit-scan.sh`，命中即停。
+Router–Worker 路由协作 skill：Router 是当前 Harness 平台的编排端（需求对齐、方案与测试点审核、拆步定超时、串行派发、异常复核），当前 Harness 平台的 Worker 是唯一执行端（出方案、写代码、跑测试，内部自行决定并行）。本 skill 一套代码全机器通用；平台上由 `PLATFORM` 决定，默认 `codebuddy`，本机可覆写；换平台不改流程，机器差异只在 `local/local-settings.conf`（已在 `.gitignore`）。每个任务的进度落 `<项目根>/.harness-supervisor/state/{task-id}/progress.json`，轮询脚本阻塞捞未读事件；每步收尾写 `handoff.md` 交接，`ledger.tsv` 记跨任务派发账本，撞限额的档记在本机层 `local/limited.tsv`（账号级、带时间戳，`<ID>_MODEL_LIMIT_TTL` 内跳过、过期自动恢复，用 `bash harness.sh limit` 记与查）。确认结果一律用 `bash harness.sh result --out <file> --lines 20`，禁止 `cat` 任务日志；提交前必须跑 `scripts/pre-commit-scan.sh`，命中即停。
 
 完整规范见 [SKILL.md](SKILL.md)（14 节）。
 

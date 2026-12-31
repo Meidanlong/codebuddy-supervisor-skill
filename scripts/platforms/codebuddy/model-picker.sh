@@ -11,11 +11,18 @@
 #                              # 也可用 CB_MODEL_EXCLUDE="<档id1>,<档id2>" 环境变量传入。
 #   model-picker.sh --bin <path>   # 显式指定 CLI 路径；优先级 --bin > CODEBUDDY_BIN > "codebuddy"
 #   model-picker.sh --exclude-file <path>
-#                              # 从文件读剔除清单（一行一个档 id，# 开头为注释，空行忽略）
-#                              # 也可用 CB_MODEL_EXCLUDE_FILE=<path> 环境变量传入。
-#                              # 默认 <repo>/.harness-supervisor/limited.txt 存在时自动读取
-#                              # （仓库根由 HNS_REPO_ROOT 提供，不依赖 $PWD）。
+#                              # 从文件读「明确剔除」清单（一行一个档 id，也可写成 "档id<TAB>时间戳"，
+#                              # 只取第一列；# 开头为注释，空行忽略），也可用 CB_MODEL_EXCLUDE_FILE 传入。
 #                              # 与 --exclude 命中的档合并且去重剔除。
+#
+# 限额记录（撞 429 / 限额的档，带时间戳，过期自动复活）:
+#   默认读 <repo>/local/limited.tsv（仓库根由 HNS_REPO_ROOT 提供，不依赖 $PWD；
+#   可用 CB_MODEL_LIMIT_FILE 指定别的文件）。一行一个 "<档id><TAB><epoch秒>"。
+#   - 只剔除「时间戳在 TTL 内」的档，TTL 由 <ID>_MODEL_LIMIT_TTL 给（默认 1800 秒）。
+#   - 超过 TTL 的记录不再剔除，等于自动重试该档。
+#   - 无时间戳的老式记录（只有档 id）视为已过期，同样不剔除。
+#   - 若限额记录把候选全剔空 → 忽略限额记录、按倍率重试（不因限额卡死任务）。
+#   记录方式：bash harness.sh limit --model <档id>（见 harness.sh）。
 #
 # 数据来源（每次实时，不读缓存）:
 #   1. 候选集: 由 <ID>_BIN（codebuddy 平台即 CODEBUDDY_BIN）定位的 CLI --help 里
@@ -24,11 +31,12 @@
 #   2. 倍率:   ~/.codebuddy/local_storage/entry_*.info 里 models[].credits，
 #      形如 "x<倍率> credits"；读不到倍率的模型排最后。
 #
-# 规则: 先按黑名单（含 exclude-file）剔除，再按倍率升序，同倍率按 CLI 白名单原顺序；
+# 规则: 先按明确剔除清单（--exclude / CB_MODEL_EXCLUDE / --exclude-file）剔除，
+#       再按限额记录（TTL 内）剔除，再按倍率升序，同倍率按 CLI 白名单原顺序；
 #       bin 不存在/不可执行 → 退出码 2 并提示可设 <ID>_BIN 或 --bin；
 #       候选集取不到 → 有 <ID>_MODEL_FALLBACK 时输出 "<fallback> unknown" 退出 0，
-#       否则退出码 1 并说明原因；黑名单把候选全剔光 → 退出码 3。
-# 退出码: 0 正常或走兜底；1 取不到候选集且无兜底；2 参数/bin 错误；3 黑名单过滤后无可用模型
+#       否则退出码 1 并说明原因；明确剔除把候选全剔光 → 退出码 3。
+# 退出码: 0 正常或走兜底；1 取不到候选集且无兜底；2 参数/bin 错误；3 明确剔除后无可用模型
 #
 # ===USAGE-END===
 
@@ -42,11 +50,13 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 SELF = sys.argv[1]
 args = sys.argv[2:]
 if any(a in ("-h", "--help") for a in args):
-    print("用法: model-picker.sh [--bin path] [--list | --top N] [--exclude id1,id2 ...] [--exclude-file path]")
+    print("用法: model-picker.sh [--bin path] [--list | --top N] [--exclude id1,id2 ...] [--exclude-file path]\n"
+          "限额记录默认读 <repo>/local/limited.tsv（CB_MODEL_LIMIT_FILE 可改），TTL 由 <ID>_MODEL_LIMIT_TTL 给（默认 1800 秒）")
     sys.exit(0)
 
 # <ID> 由 PLATFORM 推导，codebuddy 平台即 CODEBUDDY
@@ -58,7 +68,6 @@ MODE, TOP = "first", 1
 BIN_ARG = ""
 EXCLUDE = set(m.strip() for m in os.environ.get("CB_MODEL_EXCLUDE", "").split(",") if m.strip())
 EXCLUDE_FILE = os.environ.get("CB_MODEL_EXCLUDE_FILE", "")
-EXPLICIT_FILE = bool(EXCLUDE_FILE)
 i = 0
 while i < len(args):
     a = args[i]
@@ -104,25 +113,54 @@ while i < len(args):
         if not EXCLUDE_FILE:
             print("--exclude-file 需要一个文件路径", file=sys.stderr)
             sys.exit(2)
-        EXPLICIT_FILE = True
     else:
         print("未知参数: %s" % a, file=sys.stderr)
         sys.exit(2)
     i += 1
 
-# ---- 0. 限额文件：默认读 <repo>/.harness-supervisor/limited.txt，一行一个档 id，# 为注释 ----
-if not EXCLUDE_FILE:
-    repo_root = os.environ.get("HNS_REPO_ROOT") or os.getcwd()
-    EXCLUDE_FILE = os.path.join(repo_root, ".harness-supervisor", "limited.txt")
-if os.path.isfile(EXCLUDE_FILE):
+# ---- 0. 明确剔除清单（--exclude-file 显式传入时才读；一行一个档 id，允许 "档id<TAB>时间戳" 只取第一列）----
+repo_root = os.environ.get("HNS_REPO_ROOT") or os.getcwd()
+if EXCLUDE_FILE:
+    if not os.path.isfile(EXCLUDE_FILE):
+        print("exclude-file 不存在: %s" % EXCLUDE_FILE, file=sys.stderr)
+        sys.exit(2)
     with open(EXCLUDE_FILE, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             s = line.strip()
             if s and not s.startswith("#"):
-                EXCLUDE.add(s)
-elif EXPLICIT_FILE:
-    print("exclude-file 不存在: %s" % EXCLUDE_FILE, file=sys.stderr)
+                EXCLUDE.add(s.split()[0])
+
+# ---- 0.1 限额记录：<repo>/local/limited.tsv，一行 "档id<TAB>epoch"，仅剔除 TTL 内的档 ----
+TTL_VAR = PFX + "_MODEL_LIMIT_TTL"
+try:
+    LIMIT_TTL = int(os.environ.get(TTL_VAR) or 1800)
+except ValueError:
+    print("%s 需为正整数秒: %r" % (TTL_VAR, os.environ.get(TTL_VAR)), file=sys.stderr)
     sys.exit(2)
+if LIMIT_TTL < 0:
+    LIMIT_TTL = 0
+LIMIT_FILE = os.environ.get("CB_MODEL_LIMIT_FILE") or os.path.join(repo_root, "local", "limited.tsv")
+LIMITED = set()
+EXPIRED = 0
+if os.path.isfile(LIMIT_FILE):
+    now = time.time()
+    with open(LIMIT_FILE, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split()
+            mid = parts[0]
+            ts = 0.0
+            if len(parts) > 1:
+                try:
+                    ts = float(parts[1])
+                except ValueError:
+                    ts = 0.0
+            if ts and (now - ts) < LIMIT_TTL:
+                LIMITED.add(mid)
+            else:
+                EXPIRED += 1
 
 # ---- 1. 解析 bin：--bin > <ID>_BIN > 默认命令名；装在哪由 scripts/resolve-command.sh 本机找 ----
 bin_name = BIN_ARG or os.environ.get(BIN_VAR, "").strip() or PFX.lower()
@@ -176,12 +214,25 @@ if not ids:
     print("%s unknown" % fallback)
     sys.exit(0)
 
-# ---- 1.1 剔除黑名单（--exclude / CB_MODEL_EXCLUDE / exclude-file 合并；不在白名单里的名字静默忽略）----
+# ---- 1.1 剔除：先明确剔除（全剔光 → 退出 3，这是使用者明确意图），再按限额记录（全剔光 → 忽略记录重试）----
 if EXCLUDE:
     ids = [m for m in ids if m not in EXCLUDE]
     if not ids:
         print("剔除后无可用模型（已排除: %s）" % ",".join(sorted(EXCLUDE)), file=sys.stderr)
         sys.exit(3)
+
+if LIMITED:
+    kept = [m for m in ids if m not in LIMITED]
+    if kept:
+        ids = kept
+        if EXPIRED:
+            print("限额记录 %s 中 %d 条已过期，自动恢复参与选档" % (LIMIT_FILE, EXPIRED), file=sys.stderr)
+    else:
+        print(
+            "限额记录把候选全剔空（TTL %ds，命中: %s），忽略限额记录按倍率重试；"
+            "仍取不到就先派低一档，别停任务" % (LIMIT_TTL, ",".join(sorted(LIMITED))),
+            file=sys.stderr,
+        )
 
 # ---- 2. 倍率表：entry_*.info（读不到不阻断，只影响排序）----
 store = os.environ.get("CB_LOCAL_STORAGE_DIR") or os.path.expanduser("~/.codebuddy/local_storage")
