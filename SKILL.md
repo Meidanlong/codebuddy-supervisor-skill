@@ -138,6 +138,16 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 
 ### 4.5 两层压缩与 session 续命（默认不换 session）
 
+**先定档，再决定压不压**：同一工作任务的延续或迭代，默认沿用原 session，不新开。先看它落在哪一档（看该 session 累计 `usage.input`）：
+
+| 档 | 判据 | 动作 |
+|---|---|---|
+| **空档** | 累计 < 60k，或该 session 才跑过 1 步 | 连压都不用，直接复用原 session |
+| **中档** | 60k ~ `min(120k, 窗口×0.6)` | 满足下面五条判定就在步间压一次，再复用 |
+| **满档** | 超 `min(120k, 窗口×0.6)`，或判为压不动 | 按本节末「换新 session 的合法条件」换新 |
+
+没到中档就压，等于给自己加前缀税；到了满档还硬压，等于把钱花在压不回来的摘要上。改到新目录不等于换工作任务 —— 同一任务延续仍沿用原 session。
+
 压缩分两层，别混：
 
 - **第一层 Worker 自压**：`--autocompact auto` 按当前模型窗口自己压，属保命机制，不改配置；它压过也不通知 Router，Router 不要以为没压过。
@@ -170,7 +180,9 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 
 **边界**：摘要只压对话过程，压不动粘贴的原文、日志、diff，且有损；关键约束只认文件，不认摘要。阈值相对窗口取 `min(120k, 当前档窗口×0.6)` —— 模型每次实时选档，窗口随之变。
 
-**压不动才换 session**：压后 `cb_summary` 未增加，或 Worker 复述漏关键约束，才开新 `--session-id` 并带上 `handoff.md`；换到无关模块直接换新 session，不走压缩。其余情况一律续用原 session。
+**换新 session 的合法条件（满足任一）**：压完 `cb_summary` 未 +1、压了也没变化；摘要长度仍 ≥ 窗口×0.4（前缀税已经压不回来）；Worker 复述漏关键约束；换到无关模块。这四条之外一律续用原 session。
+
+**换 session 不等于重新探索**：新 session 的首卡必须附本任务的 `handoff.md`（六段）、`progress.json` 与关键 `log_path`，并只允许打开这些路径；禁止全仓 `grep -r`、禁止 `git log` 考古、禁止重读仓库来「重建理解」。历史细节按需从 `log_path` 取，不预先灌进上下文 —— 复用已有结论，不重建同一份上下文。
 
 ## 5. 启动命令（Router 执行）
 
