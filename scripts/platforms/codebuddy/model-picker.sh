@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# best_model.sh — 取当前可用的最低单价档（倍率最低）的 CodeBuddy 模型
+# model-picker.sh — 取当前可用的最低单价档（倍率最低）的 CodeBuddy 模型
+# 由 harness.sh model 调用；仅在 CODEBUDDY_MODEL_PICKER 指向本文件时生效。
 #
 # 用法:
-#   best_model.sh              # 只输出首档，如: <档id> <倍率>
-#   best_model.sh --list       # 按倍率升序输出全部候选，每行 "<档id> <倍率>"
-#   best_model.sh --top N      # 只输出前 N 档，默认格式同 --list
-#   best_model.sh --exclude <档id1>,<档id2>
+#   model-picker.sh            # 只输出首档，如: <档id> <倍率>
+#   model-picker.sh --list     # 按倍率升序输出全部候选，每行 "<档id> <倍率>"
+#   model-picker.sh --top N    # 只输出前 N 档，默认格式同 --list
+#   model-picker.sh --exclude <档id1>,<档id2>
 #                              # 黑名单：命中即从候选里剔除，可重复给多次，
 #                              # 也可用 CB_MODEL_EXCLUDE="<档id1>,<档id2>" 环境变量传入。
-#   best_model.sh --exclude-file <path>
+#   model-picker.sh --exclude-file <path>
 #                              # 从文件读剔除清单（一行一个档 id，# 开头为注释，空行忽略）
 #                              # 也可用 CB_MODEL_EXCLUDE_FILE=<path> 环境变量传入。
-#                              # 默认 $PWD/.cbs/limited.txt 存在时自动读取。
+#                              # 默认 <repo>/.cbs/limited.txt 存在时自动读取
+#                              # （仓库根由 HNS_REPO_ROOT 提供，不依赖 $PWD）。
 #                              # 与 --exclude 命中的档合并且去重剔除。
 #
 # 数据来源（每次实时，不读缓存）:
@@ -39,7 +41,7 @@ import sys
 
 args = sys.argv[1:]
 if any(a in ("-h", "--help") for a in args):
-    print("用法: best_model.sh [--list | --top N] [--exclude id1,id2 ...] [--exclude-file path]")
+    print("用法: model-picker.sh [--list | --top N] [--exclude id1,id2 ...] [--exclude-file path]")
     sys.exit(0)
 
 MODE, TOP = "first", 1
@@ -85,9 +87,10 @@ while i < len(args):
         sys.exit(2)
     i += 1
 
-# ---- 0. 限额文件：默认读 $PWD/.cbs/limited.txt，一行一个档 id，# 为注释 ----
+# ---- 0. 限额文件：默认读 <repo>/.cbs/limited.txt，一行一个档 id，# 为注释 ----
 if not EXCLUDE_FILE:
-    EXCLUDE_FILE = os.path.join(os.getcwd(), ".cbs", "limited.txt")
+    repo_root = os.environ.get("HNS_REPO_ROOT") or os.getcwd()
+    EXCLUDE_FILE = os.path.join(repo_root, ".cbs", "limited.txt")
 if os.path.isfile(EXCLUDE_FILE):
     with open(EXCLUDE_FILE, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:

@@ -1,12 +1,15 @@
-# local experience sink，供 harness/h.sh source
+#!/usr/bin/env bash
+# experience sink 覆写示例（不参与运行）
+# 复制到 scripts/experience-sinks/<id>/experience-sink.sh 并在 local/local-settings.conf
+# 设置 EXPERIENCE_SINK=<id> 后生效；实现 sink_info / sink_add 两个函数即可。
 
-x_info() {
-  printf 'current=local\n'
-  printf 'dir=%s/.hns/experience\n' "$PWD"
-  printf 'pattern=%s/.hns/experience/YYYYMMDD-HHMMSS-<slug>.md\n' "$PWD"
+sink_info() {
+  printf 'current=<id>\n'
+  printf 'dir=<绝对路径>\n'
+  printf 'pattern=<文件命名模式>\n'
 }
 
-x_add() {
+sink_add() {
   local title="" scene="" judge="" how="" counter="" tag=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -19,7 +22,6 @@ x_add() {
       *) printf '未知参数: %s\n' "$1" >&2; return 1 ;;
     esac
   done
-
   local missing=""
   [ -n "$title" ]   || missing="$missing --title"
   [ -n "$scene" ]   || missing="$missing --scene"
@@ -30,21 +32,6 @@ x_add() {
     printf 'experience add 缺少必填参数:%s\n' "$missing" >&2
     return 1
   fi
-
-  local slug
-  slug="$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9-' '-' | sed 's/^-*//; s/-*$//')"
-  [ -n "$slug" ] || slug="item"
-
-  local dir="$PWD/.hns/experience"
-  mkdir -p "$dir" || return 1
-  local path="$dir/$(date +%Y%m%d-%H%M%S)-$slug.md"
-  {
-    printf '# %s\n\n' "$title"
-    printf '## 触发场景\n%s\n\n' "$scene"
-    printf '## 判据\n%s\n\n' "$judge"
-    printf '## 做法\n%s\n\n' "$how"
-    printf '## 反例\n%s\n\n' "$counter"
-    printf 'tag: %s\n' "${tag:-无}"
-  } >"$path" || return 1
-  printf '%s\n' "$path"
+  # 在此处写入 <绝对路径>，成功打印写入路径并退出 0；ROOT 为仓库根，不拼 $PWD
+  printf '<写入的绝对路径>\n'
 }

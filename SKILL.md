@@ -1,11 +1,13 @@
 ---
 name: harness-supervisor
-description: 把本地编码任务交给当前 Harness 的 Worker 执行、Router 只做监督的协作流程。Router = 你正在用的 Harness 平台的编排端（如豆包、Claude、Codex 等任一），不是固定产品：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 .cbs/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
+description: 把本地编码任务交给当前 Harness 的 Worker 执行、Router 只做监督的协作流程。Router = 你正在用的 Harness 平台的编排端（如豆包、Claude、Codex 等任一），不是固定产品：对齐需求、审核方案与测试点、拆有序步骤、定每步超时、串行派发、复核异常；当前 Harness 的 Worker（现为 CodeBuddy）是唯一执行者：出方案、写代码、跑测试，内部自行决定并行。进度落 <项目根>/.harness-supervisor/state/{task-id}/progress.json，脚本阻塞轮询。用户说"用 hns / harness-supervisor"、"派 CodeBuddy 干活"、"监督 CodeBuddy 执行"或要求委派本地编码任务时使用。
 ---
 
 # 驾驭 Harness（harness-supervisor，简称 hns · Router–Worker 协作）
 
 简称 hns。
+
+本 skill 一套代码全机器通用；机器差异只允许出现在 `local/local-settings.conf`（已在 `.gitignore`），换平台不改流程。
 
 **目录**
 
@@ -31,8 +33,8 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 | **Router** | 当前 Harness 平台的编排端 | 拆有序步骤并给每步定超时；提取约束与测试点；必要时澄清；审核该步方案与测试点；给并发边界；阻塞等待并打屏进度；每步验收后决定下一步或打回；异常介入 | 重写需求；替 Worker 设计方案、写码、跑测试；指定子 Worker 数量或并行方式；通读全部日志；逐条复核测试；直接对接子 Worker |
 | **主 Worker** | CodeBuddy 主 session | 出方案、列测试点、决定并发并派子 Worker、汇总进度、统一写状态文件、实现与相关自测、写最终结论 | 让子 Worker 绕过自己直接对接 Router |
 | **子 Worker** | 主 Worker 派生的 session | 执行独立子任务，向主 Worker 汇报一句话 | 写状态文件；直接回复 Router 或用户 |
-| **轮询脚本** | `scripts/progress_poll.sh` | 读状态文件、捞未读事件、按时间排序、原子标已读、检测终态 | 理解与总结 |
-| **Harness** | `bash harness/h.sh` | 派发、选档、查会话文件、查进程、杀进程、压缩的唯一入口 | 判断模型能力、记历史选择 |
+| **轮询脚本** | `scripts/progress-poll.sh` | 读状态文件、捞未读事件、按时间排序、原子标已读、检测终态 | 理解与总结 |
+| **Harness** | `bash harness.sh` | 派发、选档、查会话文件、查进程、杀进程、压缩的唯一入口 | 判断模型能力、记历史选择 |
 | 用户 | — | 发原始需求；歧义、分歧、连续失败时做最终判断 | 定时追问进度——进度由 Router 轮询、打屏、汇报 |
 
 脚注：本文示例写的「豆包」只是当前实例；换平台即换该角色，规则不变。
@@ -45,7 +47,7 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 
 1. **Router 拆步、串行派**：一次只派一步，上一步验收通过才派下一步；实现步预估 ≤10 分钟，验证 / 构建 / 迁移步上限 15 分钟（秒数与允许动作见第 9 节）。
 2. **Worker 内部并行归 Worker**：Router 只划"哪些文件不能并行改"的边界，不指定 session 数和切法。
-3. **一个任务一个状态文件**：`.cbs/{task-id}/progress.json`。
+3. **一个任务一个状态文件**：`<项目根>/.harness-supervisor/state/{task-id}/progress.json`。
 4. **等待靠脚本、进度必须打屏**：用 `--final-only --timeout <min(剩余,290)>` 阻塞到终态 / 停滞 / 超时，禁止 `sleep` 空转、禁止拆成短轮询；脚本输出要抄进当轮回复正文，用户才看得见（见第 7 节）。
 5. **子 Worker 不直连 Router**：只向主 Worker 汇报，由主 Worker 统一写状态文件。
 
@@ -56,16 +58,16 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 
 ## 2. 任务目录与文件
 
-任务根 = `./.cbs/`，一任务一目录：`./.cbs/{task-id}/`；`$PWD/.cbs/` 下另有全任务共用的 `ledger.tsv` 与 `limited.txt`。
+任务根 = `<项目根>/.harness-supervisor/state/`，一任务一目录：`<项目根>/.harness-supervisor/state/{task-id}/`；`<项目根>/.harness-supervisor/` 下另有全任务共用的 `ledger.tsv` 与 `limited.txt`。
 
 | 文件 | 谁写 | 谁读 | 作用与时机 |
 |---|---|---|---|
 | `prompt.md` | Router | Worker | 本步任务卡正文（≤30 行且 ≤2KB，见第 7 节）；派发时写 |
 | `spec.md` | Router 或 Worker | Worker | 本步规格与验收输入；开工前置 |
 | `progress.json` | 主 Worker | Router、轮询脚本、Worker | 唯一状态文件与事件流（见第 3 节）；方案确认后建，阶段切换 / 子任务完成 / 测试变化 / 失败 / 结束各追加 |
-| `task.log` | `bash harness/h.sh run` 重定向 | Router（只读尾部） | 标准输出日志；派发启动时落盘 |
-| `task.err` | `bash harness/h.sh run` 重定向 | Router（只读尾部） | 标准错误日志；派发启动时落盘 |
-| `task.done` | `bash harness/h.sh run` | Router | 记 `rc=` 退出码，终态兜底依据；进程结束后写 |
+| `task.log` | `bash harness.sh run` 重定向 | Router（用 `bash harness.sh result --out <file> --lines 20` 读尾部） | 标准输出日志；派发启动时落盘 |
+| `task.err` | `bash harness.sh run` 重定向 | Router（用 `bash harness.sh result --out <file> --lines 20` 读尾部） | 标准错误日志；派发启动时落盘 |
+| `task.done` | `bash harness.sh run` | Router | 记 `rc=` 退出码，终态兜底依据；进程结束后写 |
 | `plan.md` | 主 Worker | Router | 重步骤开工前的方案闸门：≤1 页，四段——要改哪些文件、改法思路、测试点、风险；重步骤开工先写、不写代码，Router 审过才 resume |
 | `handoff.md` | 主 Worker | 下一个 session | 给下一个 session 的交接（六段见第 4 节）；`state` 置 `success`/`failed` 前覆盖写，≤40 行 |
 | `ledger.tsv` | `scripts/ledger.sh` | Router | 全任务共用派发账本（8 列，见第 4 节）；`start` 派发后、`end` 收结果时各追加一行 |
@@ -73,9 +75,9 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 
 - `{task-id}` 由 Router 派发时生成：`$(date +%Y%m%d-%H%M%S)-{slug}`（如 `20261221-113500-fix-login`）。它是单次任务级的、每次唯一；`--session-id`（业务方向名）是跨任务复用的，两者别混。
 - `--session-id` 由 Router 定：取业务方向名（如 `pet-video`），不带时间戳、不等于 `{task-id}`。复用还是新起也由 Router 定：打回同一步重跑 → 复用（Worker 要记得刚改了什么）；同方向连续步 → 复用（省重新读代码）；换到无关模块 → 换新名；历史过长不换名，按第 5 节判定。同一任务内不中途改名。
-- 任务描述里给**绝对路径** `$PWD/.cbs/{task-id}/progress.json`；Worker 只维护这一个状态文件；`plan.md`（重步骤方案闸门，≤1 页四段）与 `handoff.md`（给下一个 session 的交接，≤40 行六段）由主 Worker 另写。
+- 任务描述里给**绝对路径** `<项目根>/.harness-supervisor/state/{task-id}/progress.json`；Worker 只维护这一个状态文件；`plan.md`（重步骤方案闸门，≤1 页四段）与 `handoff.md`（给下一个 session 的交接，≤40 行六段）由主 Worker 另写。
 - 多任务并行各写各的 `progress.json` 和 `handoff.md`；同一仓库同时改代码先用 `git worktree` 隔离目录；只读任务或不同子项目可直接并行。
-- 一次轮询全部任务：`progress_poll.sh --dir "$PWD/.cbs"`，输出带 `[{task-id}]` 前缀。
+- 一次轮询全部任务：`scripts/progress-poll.sh --dir "<项目根>/.harness-supervisor/state/"`，输出带 `[{task-id}]` 前缀。
 
 ## 3. 状态文件契约
 
@@ -121,14 +123,14 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 | `message` | 一句话结论，供 Router 直接转发 |
 | `read` | 是否已被轮询脚本捞取 |
 | `log_path` | 完整日志 / 证据路径，无则留空 |
-| `evidence` | 可选对象，**summary 事件必填**，Router 靠它机读验收：`{"artifacts":["产物路径"],"revision":"<commit 或文件 sha>","exit_code":0,"fail_items":[],"usage":{"input":N,"output":N,"cache_read":N},"session_advice":"reuse|new"}`；六个键缺一不可（`usage` 含 `input` / `output` / `cache_read`） |
+| `evidence` | 可选对象，**summary 事件必填**；六个必填键与结构见 [references/task-card.md](references/task-card.md) |
 
 ### 3.2 写入规则（Worker 遵守）
 
 1. 主 Worker 统一写；子 Worker 只汇报一句话。确需多写就加文件锁，锁只覆盖「读 → 追加 / 标记 → 写回」，不包模型推理。
 2. 事件只放一句话结论；完整测试输出和堆栈写独立文件，JSON 只留 `log_path`。
 3. 高频内部过程不写，只记阶段切换、子任务完成、测试数量变化、失败、结束。
-4. summary 事件必须带 `evidence`，六个必填键 `artifacts` / `revision` / `exit_code` / `fail_items` / `usage`（含 `input` / `output` / `cache_read`）/ `session_advice` 缺一不可；缺任一视为回执不完整，Router 打回补字段，不读日志猜。
+4. summary 事件必须带 `evidence`，六个必填键见 [references/task-card.md](references/task-card.md)；缺任一视为回执不完整，Router 打回补字段，不读日志猜。
 
 ### 3.3 终态判定
 
@@ -160,14 +162,14 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 
 ### 4.3 ledger.tsv（派发账本）
 
-`$PWD/.cbs/ledger.tsv` 所有任务共用一份，一行一次派发阶段，TSV 字段固定 8 列：时间、task-id、阶段(start/end)、模型、倍率、session、结果、一句话。`.cbs` 目录不存在时脚本自动创建；字段里的 tab 或换行会被替换成空格。
+`<项目根>/.harness-supervisor/ledger.tsv` 所有任务共用一份，一行一次派发阶段，TSV 字段固定 8 列：时间、task-id、阶段(start/end)、模型、倍率、session、结果、一句话。`<项目根>/.harness-supervisor/` 目录不存在时脚本自动创建；字段里的 tab 或换行会被替换成空格。
 
 ```bash
 scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"
 scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验收通过"
 ```
 
-- `$MODEL` / `$RATE` 来自本次 `bash harness/h.sh model` 同一行（见第 6 节）；用户点名以点名为准。
+- `$MODEL` / `$RATE` 来自本次 `bash harness.sh model` 同一行（见第 6 节）；用户点名以点名为准。
 - Router 派发成功、拿到 task-id / 模型 / 倍率 / session 后立即 `start`；读到终态或判超时后 `end`（`--result` 取 `success` / `failed` / `timeout`）。
 - 账本只记派发与结果，不替代 `progress.json` 的运行时事件流。
 
@@ -202,20 +204,20 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 
 ### 5.4 压缩交给引擎
 
-压缩交给 Harness / 模型自己判断（`--autocompact auto` + 引擎默认阈值），Router 不主动触发压缩；session 只按三档判据与四条合法条件决定复用还是换，不因上下文长而主动压缩。长日志一律落 `task.log` / `task.err` 文件，Router 只读截断后的尾部（最多 30 行或 2KB），且长日志不作为验收标准，由 Worker 自行实现。
+压缩交给 Harness / 模型自己判断（`--autocompact auto` + 引擎默认阈值），Router 不主动触发压缩；session 只按三档判据与四条合法条件决定复用还是换，不因上下文长而主动压缩。长日志一律落 `task.log` / `task.err` 文件，Router 用 `bash harness.sh result --out <file> --lines 20` 只读截断后的尾部（最多 30 行或 2KB），且长日志不作为验收标准，由 Worker 自行实现。
 
 ## 6. Harness 适配层
 
-流程只通过 `bash harness/h.sh` 与引擎交互，全篇禁止直连平台命令。脚本一律以 `bash` 调用（`bash harness/h.sh <子命令>`），避免同步或复制后 exec 位丢失导致 Permission denied；仓库里仍保留 100755 亦不影响。换 Harness = 改 `harness/current` 一行 + 新增 `providers/<id>/`，流程文件不改。
+三层结构：**流程**（本 SKILL.md，平台无关）→ **平台**（`scripts/platforms/<id>/platform.sh` 提供全部默认值，选档脚本 `model-picker.sh`）→ **本机配置**（`local/local-settings.conf`，已在 `.gitignore`，只写差异）。平台上由 `PLATFORM` 决定，默认 `codebuddy`，本机可覆写；换平台不改流程文件。全部交互一律调 `bash harness.sh <子命令>`，全篇禁止直连平台命令；脚本一律以 `bash` 调用（`bash harness.sh <子命令>`），避免同步或复制后 exec 位丢失导致 Permission denied；仓库里仍保留 100755 亦不影响。
 
-```text
-harness/
-  adapter.md                  # 通用契约，平台无关
-  current                     # 一行：当前 provider id
-  h.sh                        # 唯一入口，可执行
-  providers/<id>/meta.sh      # 平台命令实现
-  providers/<id>/model.sh     # 选档实现
-```
+加载链：
+
+1. `PLATFORM=${PLATFORM:-codebuddy}`（脚本内默认，不落文件）
+2. source `scripts/platforms/<id>/platform.sh` → 提供全部默认值
+3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
+4. 执行子命令
+
+八项能力 `info` / `run` / `model` / `session-file` / `ps` / `kill` / `compact` / `experience` 与新增 `result`，子命令参数、变量契约（`PLATFORM`、`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`、`EXPERIENCE_SINK`）、占位符与如何自接平台，见 [references/platform-contract.md](references/platform-contract.md)；本机可覆写项见 [references/local-settings.md](references/local-settings.md)。`info` 与 `run` 必须检查 `<ID>_BIN`，取不到即非 0 退出；命令细节只在契约文件，流程文件不写平台命令原文。
 
 ### 6.1 七个能力
 
@@ -229,56 +231,56 @@ harness/
 | `kill` | 终止指定会话 | 文本 |
 | `compact` | 对指定 session 说明自动压缩机制并退出 0 | 文本 |
 
-`run` 的必选参数：`--prompt-file` `--model` `--session` `--out` `--err`；可选：`--extra`。任何子命令失败必须非 0 退出，并把原因写 stderr。
+`run` 的必选参数：`--prompt-file` `--model` `--session` `--out` `--err`；可选：`--extra`（`--model` 现为可选，不传时整段省略，见契约）。任何子命令失败必须非 0 退出，并把原因写 stderr。
 
 ### 6.2 选档口径（模型阶梯）
 
-**唯一选档口径**：每次派发都实时跑 `bash harness/h.sh model` 取输出首档，即「**当前可用的最低单价档（倍率最低）**」。按倍率升序排列；不按能力挑、不按性价比挑、不许缓存上次结果、不许写死任何模型名或倍率；唯一例外是用户明确点名某档时以点名为准，并在派发打屏那行注明「用户点名」。倍率只代表计费成本、不代表能力，对外汇报统一用「单价最低的可用档」这个词，禁止把它表述成按性价比或能力最优来选。不跑就用内置兜底档 default（全表倍率最高），禁止。
+**唯一选档口径**：每次派发都实时跑 `bash harness.sh model` 取输出首档，即「**当前可用的最低单价档（倍率最低）**」。按倍率升序排列；不按能力挑、不按性价比挑、不许缓存上次结果、不许写死任何模型名或倍率；唯一例外是用户明确点名某档时以点名为准，并在派发打屏那行注明「用户点名」。倍率只代表计费成本、不代表能力，对外汇报统一用「单价最低的可用档」这个词，禁止把它表述成按性价比或能力最优来选。不跑就用内置兜底档 default（全表倍率最高），禁止。
 
 ```bash
-bash harness/h.sh model                                  # 输出首档 "<档id> <倍率>"，派发只认这一行
-bash harness/h.sh model --list                           # 全量，按倍率升序（排障用）
-bash harness/h.sh model --exclude <档id1>,<档id2>        # 临时剔除，可重复给
-CB_MODEL_EXCLUDE="<档id1>,<档id2>" bash harness/h.sh model
-bash harness/h.sh model --exclude-file <path>            # 从文件读剔除清单
-CB_MODEL_EXCLUDE_FILE=<path> bash harness/h.sh model     # 环境变量等价写法
+bash harness.sh model                                  # 输出首档 "<档id> <倍率>"，派发只认这一行
+bash harness.sh model --list                           # 全量，按倍率升序（排障用）
+bash harness.sh model --exclude <档id1>,<档id2>        # 临时剔除，可重复给
+CB_MODEL_EXCLUDE="<档id1>,<档id2>" bash harness.sh model
+bash harness.sh model --exclude-file <path>            # 从文件读剔除清单
+CB_MODEL_EXCLUDE_FILE=<path> bash harness.sh model     # 环境变量等价写法
 ```
 
-- 限额文件化：`$PWD/.cbs/limited.txt` 存在时自动读取，一行一个档 id，`#` 开头为注释、空行忽略；与 `--exclude` / `CB_MODEL_EXCLUDE` 命中的档合并剔除。某档撞 429 / 限额后，Router 把该档追加进 `$PWD/.cbs/limited.txt`（去重，别重复追加），再重跑选档；不靠记忆传 `--exclude`：
-  `grep -qxF "$MODEL" .cbs/limited.txt || echo "$MODEL" >> .cbs/limited.txt`
+- 限额文件化：`<项目根>/.harness-supervisor/limited.txt` 存在时自动读取，一行一个档 id，`#` 开头为注释、空行忽略；与 `--exclude` / `CB_MODEL_EXCLUDE` 命中的档合并剔除。某档撞 429 / 限额后，Router 把该档追加进 `<项目根>/.harness-supervisor/limited.txt`（去重，别重复追加），再重跑选档；不靠记忆传 `--exclude`：
+  `grep -qxF "$MODEL" <项目根>/.harness-supervisor/limited.txt || echo "$MODEL" >> <项目根>/.harness-supervisor/limited.txt`
 - 取数：候选集与倍率由 provider 每次实时探测；离线自测可用 `CB_MODEL_WHITELIST` 覆盖候选集。排序：剔除黑名单（含 limited.txt）→ 倍率升序 → 同倍率按 CLI 原顺序 → 读不到倍率的排最后。
 - 退出码：0 正常；1 取不到实时白名单（不回退缓存，直接停）；2 参数错误；3 过滤后无可用档（不派发，告知用户等额度重置）。
-- 接进派发：`MODEL_LINE="$(bash harness/h.sh model)"`，`$MODEL` / `$RATE` 取同一行的两列；派发打屏与记账见第 7 节、第 4 节。
+- 接进派发：`MODEL_LINE="$(bash harness.sh model)"`，`$MODEL` / `$RATE` 取同一行的两列；派发打屏与记账见第 7 节、第 4 节。
 
 ### 6.3 兼容与新增
 
-`scripts/best_model.sh` 已降级为兼容转发到 `bash harness/h.sh model`，正文其余处一律走 `harness/h.sh`。新增一个 harness：改 `harness/current` 一行，并在 `providers/<id>/` 下实现 7 个子命令，流程文件不改。
+新增一个平台不改流程文件：在 `scripts/platforms/<id>/` 下实现平台默认值与选档脚本，本机差异写 `local/local-settings.conf`；细节见 [references/platform-contract.md](references/platform-contract.md)。
 
 ## 7. 派发与进度契约
 
 ### 7.1 派发命令形态
 
-Bash 工具 `run_in_background: true` 包住整条 `bash harness/h.sh run` 命令（外层托管进程，适配层自己前台执行、不 fork 后台）。`{...}` 是占位符，提交前替换。
+Bash 工具 `run_in_background: true` 包住整条 `bash harness.sh run` 命令（外层托管进程，适配层自己前台执行、不 fork 后台）。`{...}` 是占位符，提交前替换。
 
 ```bash
 # 1. 生成任务目录，并记下本步截止时刻（超时的单一事实源）
 TASK_ID="$(date +%Y%m%d-%H%M%S)-{slug}"
-DIR="$PWD/.cbs/$TASK_ID"
+DIR="<项目根>/.harness-supervisor/state/$TASK_ID"
 mkdir -p "$DIR"
 DEADLINE=$(( $(date +%s) + {本步超时秒数} ))
 
-# 2. 选档（见第 6 节）：实时取输出首档，限额档由 .cbs/limited.txt 自动剔除
-MODEL_LINE="$(bash harness/h.sh model)"
+# 2. 选档（见第 6 节）：实时取输出首档，限额档由 <项目根>/.harness-supervisor/limited.txt 自动剔除
+MODEL_LINE="$(bash harness.sh model)"
 MODEL="$(printf '%s' "$MODEL_LINE" | awk '{print $1}')"
 RATE="$(printf '%s' "$MODEL_LINE" | awk '{print $2}')"
 
 # 3. 记账（见第 4 节）并启动
 scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"
-bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
+bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
   --session "{业务方向名}" --out "$DIR/task.log" --err "$DIR/task.err"
 ```
 
-重派前先 `bash harness/h.sh ps` 确认上一跑已停，没停就 `bash harness/h.sh kill <id>`，否则同目录双写。`bash harness/h.sh session-file --session <业务方向名>` 给出该 session 的会话落盘文件绝对路径。
+重派前先 `bash harness.sh ps` 确认上一跑已停，没停就 `bash harness.sh kill <id>`，否则同目录双写。`bash harness.sh session-file --session <业务方向名>` 给出该 session 的会话落盘文件绝对路径。
 
 ### 7.2 三拍打屏
 
@@ -287,7 +289,7 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 1. **派发拍**：派发后立刻在回复正文打一行，含 `task-id`、模型名、倍率、`session-id`、预计时长，例如
    `第 N 步已派出 | task-id=<task-id> | model=<档id> | rate=<倍率> | session-id=<业务方向名> | 预计时长 <X> 分钟`
    用户明确点名某档时在该行末尾加「用户点名」。
-2. **进度拍**：每轮 `progress_poll.sh` 拿到的事件按时间戳列成时间线写进当轮回复正文（用时、每步做了什么、结果），不重新总结、不改写原话；拿到就必须打屏，不许静默接着调下一个工具；普通进度不读日志。
+2. **进度拍**：每轮 `scripts/progress-poll.sh` 拿到的事件按时间戳列成时间线写进当轮回复正文（用时、每步做了什么、结果），不重新总结、不改写原话；拿到就必须打屏，不许静默接着调下一个工具；普通进度不读日志。
 3. **收尾拍**：成功概括完成内容；失败说明失败点与日志路径；证据不足要求补证；并跑 `scripts/ledger.sh end --task "$TASK_ID" --result <success|failed|timeout> --note "<一句话>"` 记入账本（见第 4 节）。
 
 ### 7.3 超时、返回码与步骤分档
@@ -299,37 +301,15 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 只读扫描 / 找问题 / 小文档改动等轻步给 300 秒，同样不跑全量测试、构建或迁移。什么时候才拆验证步（满足任一才拆；小改中改不拆，避免每步都变成「实现+测试」）：① 实现预估超 15 分钟；② 全量测试或 install_verify 本身超 3 分钟；③ 跨模块多文件大改；④ 需要回归验证。验证步失败或超时，另开一个只修失败项的修复步（按实现步 600 秒，只跑相关单测），修复不塞回验证步；修完再独立开验证步复验。
 
-- 秒数口径：任务描述里的「本步超时 X 秒」是本步墙钟上限，不是 `progress_poll.sh` 的单次 `--timeout`；单次 `--timeout` 取 `min(剩余本步超时, 290)`（Bash 工具上限 300 秒内最大值），多次阻塞累计到 `DEADLINE`。真长任务（视频生成、批量转码、镜像构建）拆成"提交任务 → 查结果"两步，第二步作为独立验证 / 构建步给 900 秒上限，超过则继续拆成多次查结果。
-- 标准等待：`progress_poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout，中途有事件也不返回、不标已读；Router 每步必须带 `--final-only`，禁止 `sleep` 空转与短轮询。
-- 返回码：`0` = 拿到事件或到达终态（`STATE=` 行，见第 3 节）；`2` = `TIMEOUT=秒`（同时带出期间所有事件）；`3` = `STALE=秒 state=...`（同样带事件）；`4` = `NO_TASK`（目录下没有任何任务）。`TIMEOUT` / `STALE` 先读 `progress.json` 和日志尾部判卡点，再 `bash harness/h.sh ps` 查上一跑死没死：活着就延长一轮（最多再等一个超时周期）或 `bash harness/h.sh kill <id>`，确认停了才允许重派；已结束按 `task.done` 的 `rc=` 和日志尾部定性。动作只有三种：缩小本步范围、本步再切细重派、本步判失败计入结论；不整任务重派，不原地死等。
-- **限流只在文本里、不在退出码**：模型限额 / 限流（429）只体现在任务文本输出里，不体现在退出码；Router 把该档追加进 `$PWD/.cbs/limited.txt`（去重）后重跑选档（见第 6 节）；全部档不可用则停下告知用户等额度重置。
-- **禁止运行期热改脚本**：`.cbs` 目录与 `scripts` 目录下的脚本、契约、模板，禁止在任务执行中间手改；要改就走分支提交再重新派发；正在跑的批次继续用派出时的版本。
+- 秒数口径：任务描述里的「本步超时 X 秒」是本步墙钟上限，不是 `scripts/progress-poll.sh` 的单次 `--timeout`；单次 `--timeout` 取 `min(剩余本步超时, 290)`（Bash 工具上限 300 秒内最大值），多次阻塞累计到 `DEADLINE`。真长任务（视频生成、批量转码、镜像构建）拆成"提交任务 → 查结果"两步，第二步作为独立验证 / 构建步给 900 秒上限，超过则继续拆成多次查结果。
+- 标准等待：`scripts/progress-poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout，中途有事件也不返回、不标已读；Router 每步必须带 `--final-only`，禁止 `sleep` 空转与短轮询。
+- 返回码：`0` = 拿到事件或到达终态（`STATE=` 行，见第 3 节）；`2` = `TIMEOUT=秒`（同时带出期间所有事件）；`3` = `STALE=秒 state=...`（同样带事件）；`4` = `NO_TASK`（目录下没有任何任务）。`TIMEOUT` / `STALE` 先读 `progress.json`，用 `bash harness.sh result --out <file> --lines 20` 看日志尾部判卡点，再 `bash harness.sh ps` 查上一跑死没死：活着就延长一轮（最多再等一个超时周期）或 `bash harness.sh kill <id>`，确认停了才允许重派；已结束按 `task.done` 的 `rc=` 和 `bash harness.sh result --out <file> --lines 20` 的日志尾部定性。动作只有三种：缩小本步范围、本步再切细重派、本步判失败计入结论；不整任务重派，不原地死等。
+- **限流只在文本里、不在退出码**：模型限额 / 限流（429）只体现在任务文本输出里，不体现在退出码；Router 把该档追加进 `<项目根>/.harness-supervisor/limited.txt`（去重）后重跑选档（见第 6 节）；全部档不可用则停下告知用户等额度重置。
+- **禁止运行期热改脚本**：`<项目根>/.harness-supervisor/` 目录与 `scripts` 目录下的脚本、契约、模板，禁止在任务执行中间手改；要改就走分支提交再重新派发；正在跑的批次继续用派出时的版本。
 
 ### 7.4 任务卡与进度契约
 
-**任务卡篇幅硬上限**：任务描述 ≤30 行且 ≤2KB，只写要做什么、超时、必读路径、3~5 条硬约束、回执格式、验收字段；实现细节写进文件名与路径让 Worker 自己读，不把细则塞进卡里。
-
-```text
-本次只做第 {N} 步：{这一步要达成的产出}
-本步超时 {X} 秒（实现步 600 / 验证步 900 / 轻步 300）。
-实现步禁全量测试、禁回归、禁 install_verify，只跑与改动相关的单测或编译（1~2 分钟内）；全量测试放独立验证步。
-开工前置三句（见第 4 节）：
-1. 开工先读本任务目录的 handoff.md，只按它列出的路径打开文件；
-2. 禁止全仓 grep -r、禁止大范围 git log 考古；
-3. handoff.md 缺项就在 progress.json 写一条 type=error 事件说明缺什么，不要自己补。
-重步骤先只写 plan.md 停住等审（见第 2 节），追加 phase 事件并把 state 置 waiting_for_clarification；Router 审过后追加 phase 事件并把 state 改回 running，改回 running 后才动代码。轻步骤直接实施。
-不要动其它步骤；state 置 success/failed 前必须覆盖写 handoff.md（≤40 行，六段见第 4 节），再追加带 evidence 的 summary 事件并把 state 置 success/failed。
-
-回执格式（逐条 PASS/FAIL + evidence，Router 验收只认这些字段）：
-- 逐条列出回执项 A1 / A2 / ... 的 PASS 或 FAIL，带行号；
-- summary 事件必须带 evidence：artifacts / revision / exit_code / fail_items / usage{input,output,cache_read} / session_advice（结构见第 3 节，缺字段打回补字段）。
-进度契约（必须遵守）：在 {DIR}/progress.json 维护唯一状态文件：
-{"state":"running|success|failed|waiting_for_clarification","phase":"planning|implementing|running_tests|reviewing","updated_at":"{ISO}","events":[{"time":"{ISO}","session":"main","type":"phase|progress|test|error|summary","message":"一句话","read":false,"log_path":"","evidence":{"artifacts":["产物路径"],"revision":"<commit 或文件 sha>","exit_code":0,"fail_items":[],"usage":{"input":N,"output":N,"cache_read":N},"session_advice":"reuse|new"}}]}
-1. 方案确认后写第一条 phase 事件；阶段切换、子任务完成、测试变化、失败、结束各追加一条。
-2. 子 Worker 只向主 Worker 汇报一句话，主 Worker 统一写入；完整输出写独立文件，log_path 填路径。
-3. 高频内部动作不写；结束追加 summary 事件，state 置 success 或 failed。
-4. summary 事件必填 evidence（六个必填键见第 3 节）；Router 只认字段验收，缺字段打回补字段。
-```
+任务卡模板、evidence 六键与验收写法见 [references/task-card.md](references/task-card.md)，本节不再重复。
 
 ## 8. 工作流 18 步
 
@@ -339,18 +319,18 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | 2 | Router | 从原话轻量提取关键约束与必须覆盖的测试点，不重写需求 | 不改写需求 |
 | 3 | Router | 有关键歧义就向用户澄清，没有就往下走 | 歧义澄清后才继续 |
 | 4 | Router | 切成有序步骤，一步一个可独立验收的产出，按依赖排先后；实现步预估 ≤10 分钟（600 秒），验证 / 构建 / 迁移步 ≤15 分钟（900 秒，必须独立一步、独立一张卡），只读扫描 / 小文档改动等轻步 300 秒（见第 9 节）；超了再切。步骤清单只在 Router 手里，不发给 Worker | 步骤清单不进 `progress.json` |
-| 5 | Router | 派发前按第 6 节实时选档（限额档由 `.cbs/limited.txt` 自动剔除），再按第 7 节建目录、记截止时刻 `DEADLINE`、`ledger.sh start` 记账、拼任务卡（含开工前置三句，见第 9 节）；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，按第 7 节三拍打屏。产物：`prompt.md` | 没选档不派发，一次只派一步 |
+| 5 | Router | 派发前按第 6 节实时选档（限额档由 `<项目根>/.harness-supervisor/limited.txt` 自动剔除），再按第 7 节建目录、记截止时刻 `DEADLINE`、`ledger.sh start` 记账、拼任务卡（含开工前置三句，见第 9 节）；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，按第 7 节三拍打屏。产物：`prompt.md` | 没选档不派发，一次只派一步 |
 | 6 | 主 Worker | 重步骤（见第 9 节）先只写本任务目录的 `plan.md`（≤1 页、四段：要改哪些文件 / 改法思路 / 测试点 / 风险），**不写代码**；写一条 `phase` 事件后把 `state` 置 `waiting_for_clarification` 停住等审。轻步骤直接给方案 + 测试点清单 + 内部打算（单 / 多 session）+ 风险，只回结论，不贴代码不长篇解释。产物：`plan.md`（重步骤） | 重步骤不写代码，停住等审 |
 | 7 | Router | 重步骤读 `plan.md` 审（对照原话和步骤清单查偏离与漏项，测试点是否覆盖正常 / 异常 / 边界，并发边界是否合理）；同意就让 Worker resume。轻步骤按原流程审结论。两种都只指缺口不重新设计；同一问题最多往返一次，仍不一致交用户 | 审过才 resume；同一问题最多往返一次 |
 | 8 | 主 Worker | 建（或续写）`progress.json`，写首条 `phase` 事件，`read=false`；重步骤等 Router 审过 `plan.md` 后，追加一条 `phase` 事件并把 `state` 从 `waiting_for_clarification` 改回 `running`，**改回 `running` 后才动代码** | 改回 `running` 才动代码 |
 | 9 | 主 Worker | 决定并发：强依赖串行；模块边界清楚、接口稳、可独立测试则并发。派几个、怎么切由它定 | Router 不指定数量、不写子 Worker 的 prompt |
 | 10 | 子 Worker | 完成子任务后向主 Worker 报一句话 | 不写状态文件、不直连 Router |
 | 11 | 主 Worker | 把子 Worker 进度和自身阶段进展追加进 `events`（`read=false`），必要时更新 `state` / `phase` / `updated_at` | 只放一句话结论 |
-| 12 | Router | `progress_poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout（口径见第 7 节）；累计到 `DEADLINE` 按第 10 节处置 | 单次 ≤290 秒 |
+| 12 | Router | `scripts/progress-poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout（口径见第 7 节）；累计到 `DEADLINE` 按第 10 节处置 | 单次 ≤290 秒 |
 | 13 | Router | 把这一轮拿到的事件按时间戳列成时间线写进当轮回复正文（用时、每步做了什么、结果），不重新总结、不改写原话；普通进度不读日志 | 拿到就必须打屏，不许静默接着调下一个工具 |
 | 14 | 主 Worker | 实现与相关自测：实现步只跑与改动相关的单测或编译（1~2 分钟内），禁全量测试；失败自行定位修复，关键结论继续写入 `progress.json` | 实现步禁全量测试 / 回归 / install_verify |
-| 15 | 主 Worker | 收尾本步：先覆盖写 `handoff.md`（≤40 行、固定六段，见第 4 节），再追加带 `evidence`（六个必填键齐全，见第 3 节）的 summary 事件，`state` 置 `success` 或 `failed`，附日志路径 | 缺 evidence 按第 10 节打回 |
-| 16 | Router | 收结果：读到终态（或 `STALE` / `TIMEOUT`）判清成功、失败还是卡住，跑 `ledger.sh end --task "$TASK_ID" --result <success|failed|timeout> --note "<一句话>"` 记入账本（见第 4 节） | — |
+| 15 | 主 Worker | 收尾本步：先覆盖写 `handoff.md`（≤40 行、固定六段，见第 4 节），再追加带 `evidence`（六个必填键齐全，见第 3 节与 [references/task-card.md](references/task-card.md)）的 summary 事件，`state` 置 `success` 或 `failed`，附日志路径 | 缺 evidence 按第 10 节打回 |
+| 16 | Router | 收结果：读到终态（或 `STALE` / `TIMEOUT`）判清成功、失败还是卡住，跑 `scripts/ledger.sh end --task "$TASK_ID" --result <success\|failed\|timeout> --note "<一句话>"` 记入账本（见第 4 节） | — |
 | 17 | Router | 验收本步：通过 → 继续派下一步；不通过 → 打回同一步，缺口一次说透；超时或停滞 → 让 Worker 缩小范围或再切细，不整任务重派 | 全部步骤通过才算任务结束 |
 | 18 | Router | 收尾：成功概括完成内容；失败说明失败点与日志路径；证据不足要求补证；需求歧义再澄清；停滞或事件矛盾读相关日志片段复核 | 正常通过不逐条核对测试 |
 
@@ -390,29 +370,12 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 **验证步失败或超时怎么办**：另开一个只修失败项的修复步（按实现步 600 秒，只跑相关单测），修复不塞回验证步；修完再独立开验证步复验。
 
-- 秒数口径：任务描述里的「本步超时 X 秒」是本步墙钟上限，不是 `progress_poll.sh` 的单次 `--timeout`；`progress_poll.sh` 单次 `--timeout` 取 `min(剩余本步超时, 290)`（Bash 工具上限内最大值），多次阻塞累计到 `DEADLINE` 按第 10 节处置。
+- 秒数口径：任务描述里的「本步超时 X 秒」是本步墙钟上限，不是 `scripts/progress-poll.sh` 的单次 `--timeout`；`scripts/progress-poll.sh` 单次 `--timeout` 取 `min(剩余本步超时, 290)`（Bash 工具上限内最大值），多次阻塞累计到 `DEADLINE` 按第 10 节处置。
 - 真长任务（视频生成、批量转码、镜像构建）不塞进 15 分钟：拆成"提交任务 → 查结果"两步，第二步作为独立验证 / 构建步给 900 秒上限，超过则继续拆成多次查结果。
 
 ### 9.3 任务描述模板
 
-**任务卡篇幅硬上限**：任务描述 ≤30 行且 ≤2KB，只写要做什么、超时、必读路径、3~5 条硬约束、回执格式、验收字段；实现细节写进文件名与路径让 Worker 自己读，不把细则塞进卡里。
-
-```
-本次只做第 {N} 步：{这一步要达成的产出}
-本步超时 {X} 秒（实现步 600 / 验证步 900 / 轻步 300）。
-实现步禁全量测试、禁回归、禁 install_verify，只跑与改动相关的单测或编译（1~2 分钟内）；全量测试放独立验证步。
-开工前置三句（见第 4 节）：
-1. 开工先读本任务目录的 handoff.md，只按它列出的路径打开文件；
-2. 禁止全仓 grep -r、禁止大范围 git log 考古；
-3. handoff.md 缺项就在 progress.json 写一条 type=error 事件说明缺什么，不要自己补。
-重步骤先只写 plan.md（≤1 页、四段：要改哪些文件 / 改法思路 / 测试点 / 风险）停住等审，审核通过再实施；轻步骤直接实施。
-不要动其它步骤；state 置 success/failed 前必须覆盖写 handoff.md（≤40 行，六段见第 4 节），再追加 summary 事件并把 state 置 success/failed。
-
-回执格式（逐条 PASS/FAIL + evidence，Router 验收只认这些字段）：
-- 逐条列出回执项 A1 / A2 / ... 的 PASS 或 FAIL，带行号；
-- summary 事件必须带 evidence：artifacts / revision / exit_code / fail_items / usage{input,output,cache_read} / session_advice（结构见第 3 节，缺字段按第 10 节打回）。
-进度契约（见第 3 节、第 7 节）：在 {DIR}/progress.json 维护唯一状态文件。
-```
+任务卡篇幅硬上限、模板与验收字段见 [references/task-card.md](references/task-card.md)，本节不再重复。
 
 ## 10. 异常处理
 
@@ -422,9 +385,9 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | 方案审核不通过 | Router → Worker | 指具体缺口，主 Worker 修订；同一问题最多往返一次，仍不一致交用户 |
 | Worker 未出 plan.md 就改代码 | Router | 立即叫停，要求先补 `plan.md` 并停住等审；补审前不许继续改 |
 | 测试失败 | Worker | 自行定位修复；Router 只在最终或反复失败时读日志片段复核 |
-| 模型限额 / 限流（429） | Router | 把该档追加进 `$PWD/.cbs/limited.txt`（去重）后重跑选档（见第 6 节）；全部档不可用则停下告知用户等额度重置 |
+| 模型限额 / 限流（429） | Router | 把该档追加进 `<项目根>/.harness-supervisor/limited.txt`（去重）后重跑选档（见第 6 节）；全部档不可用则停下告知用户等额度重置 |
 | 用户说看不到进度 | Router | 先查是否漏抄 poll 输出（见第 7 节），补抄后继续 |
-| 某步超时 / 停滞 | Router | 读状态和日志尾部定位，查上一跑是否还活着；还活着就延长一轮或 `bash harness/h.sh kill <id>`，确认停了才重派，动作仅缩小本步 / 再切细重派 / 判本步失败 |
+| 某步超时 / 停滞 | Router | 读状态和 `bash harness.sh result --out <file> --lines 20` 定位，查上一跑是否还活着；还活着就延长一轮或 `bash harness.sh kill <id>`，确认停了才重派，动作仅缩小本步 / 再切细重派 / 判本步失败 |
 | 回执缺 evidence | Router | 打回同一步补字段（见第 3 节），不去读日志猜；同一问题最多往返一次 |
 | 某步验收不通过 | Router | 打回同一步，缺口一次说透；同一问题最多往返一次，仍不过交用户 |
 | 长时间无新事件 | Router | 输出 `STALE=` 后读状态判卡点 |
@@ -436,9 +399,9 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 ### 10.1 超时或停滞时
 
-- `TIMEOUT`（退出码 2）/ `STALE`（退出码 3）先读 `progress.json` 和日志尾部判卡点，**再查上一跑进程死没死**（`bash harness/h.sh ps`，或按 `task-id` 找进程）。
-- 还活着：二选一 —— 延长一轮（最多再等一个超时周期），或 `bash harness/h.sh kill <id>`（`task.log` / `task.err` 留作证据）。**确认上一跑停了才允许重派**，否则同目录双写、状态互相覆盖。
-- 已结束：按 `task.done` 的 `rc=` 和日志尾部定性，再决定动作。
+- `TIMEOUT`（退出码 2）/ `STALE`（退出码 3）先读 `progress.json`，用 `bash harness.sh result --out <file> --lines 20` 看日志尾部判卡点，**再查上一跑进程死没死**（`bash harness.sh ps`，或按 `task-id` 找进程）。
+- 还活着：二选一 —— 延长一轮（最多再等一个超时周期），或 `bash harness.sh kill <id>`（`task.log` / `task.err` 留作证据）。**确认上一跑停了才允许重派**，否则同目录双写、状态互相覆盖。
+- 已结束：按 `task.done` 的 `rc=` 和 `bash harness.sh result --out <file> --lines 20` 的日志尾部定性，再决定动作。
 - 动作只有三种：要求 Worker 缩小本步范围、本步再切细重派、本步判失败计入结论。不整任务重派，不原地死等。
 - 验证步失败或超时：按第 9 节另开只修失败项的修复步，修复不塞回验证步。
 
@@ -457,18 +420,18 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | 阻塞等待 | 轮询脚本 | 几乎不耗 | 脚本承担，Router 不空转 |
 | 收尾一次性捞未读 | 轮询脚本 | 极少 | 只传一句话事件 |
 | 转发普通进度 | Router | 少 | 原样转发，不总结不读日志 |
-| 读日志片段 | Router | 较低 | 仅失败、停滞、矛盾、结束时读，读前截断，最多 30 行或 2KB，只取尾部与关键行 |
+| 读日志片段 | Router | 较低 | 仅失败、停滞、矛盾、结束时用 `bash harness.sh result --out <file> --lines 20` 读，读前截断，最多 30 行或 2KB，只取尾部与关键行 |
 | 反复理解上下文 | Router | 较高 | 靠 `progress.json` 已确认结论复用 |
 | Router 读数截断 | Router | 高 | 看任何工具输出、日志、文件前先截断，最多 30 行或 2KB；不读整篇 SKILL、设计文档、diff、全量测试日志；要看结论只取尾部与关键行 |
 
-- **只收证据不收全量日志**：长日志一律落 `task.log` / `task.err` 文件，Router 只读截断后的尾部，长日志不作为验收标准（见第 5 节）。
-- **模型阶梯取最低价档**：`bash harness/h.sh model` 实时取当前可用的最低单价档（倍率最低），不按能力挑、不缓存、不写死（见第 6 节）。
+- **只收证据不收全量日志**：长日志一律落 `task.log` / `task.err` 文件，Router 用 `bash harness.sh result --out <file> --lines 20` 只读截断后的尾部，长日志不作为验收标准（见第 5 节）。
+- **模型阶梯取最低价档**：`bash harness.sh model` 实时取当前可用的最低单价档（倍率最低），不按能力挑、不缓存、不写死（见第 6 节）。
 - **session 复用收益**：换一次 session 等于重读一遍仓库，默认复用同一 session；三档判据与换 session 四条合法条件见第 5 节。
-- **压缩交给引擎**：`--autocompact auto` + 引擎默认阈值，Router 不主动触发压缩（见第 5 节）。
+- **压缩交给引擎**：`--autocompact auto` + 引擎默认阈值，Router 不主动触发压缩（见第 6 节）。
 
 ### 12.1 禁止运行期热改脚本
 
-`.cbs` 目录与 `scripts` 目录下的脚本、契约、模板，禁止在任务执行中间手改；要改就走分支提交再重新派发；正在跑的批次继续用派出时的版本。
+`<项目根>/.harness-supervisor/` 目录与 `scripts` 目录下的脚本、契约、模板，禁止在任务执行中间手改；要改就走分支提交再重新派发；正在跑的批次继续用派出时的版本。
 
 ## 13. 自我提升（本地经验沉淀）
 
@@ -482,21 +445,23 @@ bash harness/h.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 ### 13.3 存放与异步
 
-位置：`.hns/experience/`，已在 `.gitignore`，不进仓库；一条一个 md，文件名即场景。异步执行，不影响当次派发与主流程状态。
+位置：`<skill 目录>/local/experience/`，已在 `.gitignore`，不进仓库；一条一个 md，文件名即场景。异步执行，不影响当次派发与主流程状态。
 
 ### 13.4 可插拔 sink
 
-走 Harness 层的 `experience` 能力；默认 sink=`local`（写本机 md），可通过 `harness/experience/current` 换成 ov 等外部工具，用户可自行复写 provider，本节正文不动。
+走 Harness 层的 `experience` 能力；sink 由 `EXPERIENCE_SINK` 决定，默认 `local-files`（写本机 md 到 `<skill 目录>/local/experience/`）；第三方 sink 是可选覆写，不要求安装任何工具，用户可自行复写 sink，契约与写法见 [references/experience-contract.md](references/experience-contract.md)，本节正文不动。
 
 ## 14. 脚本
 
-`scripts/` 下每个脚本一句话用途与调用形态：
+`scripts/` 下每个脚本一句话用途与调用形态；平台与本机配置契约见 `references/platform-contract.md`、`references/local-settings.md`；提交前必须跑 `scripts/pre-commit-scan.sh`，命中即停。
 
 | 脚本 | 用途 | 调用形态 |
 |---|---|---|
-| `scripts/progress_poll.sh` | 读 `progress.json`（单个文件或整个 `.cbs` 目录）、捞未读事件并原子标已读、检测终态 | `scripts/progress_poll.sh --final-only --timeout 290 --stale 300`；`scripts/progress_poll.sh --file "$PWD/.cbs/{task-id}/progress.json" --final-only --timeout 290` |
-| `scripts/ledger.sh` | 向 `$PWD/.cbs/ledger.tsv` 追加派发阶段记录（8 列） | `scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"`；`scripts/ledger.sh end --task "$TASK_ID" --result success --note "第 N 步验收通过"` |
-| `scripts/best_model.sh` | 兼容转发到 `bash harness/h.sh model`，正文一律走 Harness 入口 | `scripts/best_model.sh`（参数透传，见第 6 节） |
+| `harness.sh` | 唯一入口（加载平台默认值 → `local/local-settings.conf` 覆盖 → 子命令分发） | `bash harness.sh info`；`bash harness.sh run --prompt-file "$DIR/prompt.md" --session "<业务方向名>" --out "$DIR/task.log" --err "$DIR/task.err"`；`bash harness.sh result --out <file> --lines 20` |
+| `scripts/progress-poll.sh` | 读 `progress.json`（单个文件或整个 `<项目根>/.harness-supervisor/state/` 目录）、捞未读事件并原子标已读、检测终态 | `scripts/progress-poll.sh --final-only --timeout 290 --stale 300`；`scripts/progress-poll.sh --file "<项目根>/.harness-supervisor/state/{task-id}/progress.json" --final-only --timeout 290` |
+| `scripts/ledger.sh` | 向 `<项目根>/.harness-supervisor/ledger.tsv` 追加派发阶段记录（8 列） | `scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"`；`scripts/ledger.sh end --task "$TASK_ID" --result success --note "第 N 步验收通过"` |
+| `scripts/pre-commit-scan.sh` | 提交前敏感信息扫描（真实 token 形态 / 内网域名 / 绝对 home 路径），命中即停 | `scripts/pre-commit-scan.sh` |
+| `scripts/init-local-settings.sh` | 生成 `local/local-settings.conf` 初版 | `scripts/init-local-settings.sh` |
 
-- 轮询脚本参数：`--file` / `--dir`（默认 `./.cbs`）、`--interval`（默认 5）、`--timeout`（Router 每步调用必须显式传 ≤290）、`--stale`（默认 300，0 关闭）、`--once`、`--final-only`。输出与返回码 0 / 2（`TIMEOUT=`）/ 3（`STALE=`）/ 4（`NO_TASK`）见第 7 节、第 3 节。
-- Harness 层只列入口 `bash harness/h.sh`（7 个子命令），目录结构、能力与选档口径见第 6 节。
+- 轮询脚本参数：`--file` / `--dir`（默认 `<项目根>/.harness-supervisor/state/`）、`--interval`（默认 5）、`--timeout`（Router 每步调用必须显式传 ≤290）、`--stale`（默认 300，0 关闭）、`--once`、`--final-only`。输出与返回码 0 / 2（`TIMEOUT=`）/ 3（`STALE=`）/ 4（`NO_TASK`）见第 7 节、第 3 节。
+- Harness 层只列入口 `bash harness.sh`（8 项能力 + `result`），目录结构、能力与选档口径见第 6 节、[references/platform-contract.md](references/platform-contract.md)。

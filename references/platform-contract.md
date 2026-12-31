@@ -1,0 +1,51 @@
+# 平台契约（platform-contract）
+
+流程只通过根目录 `bash harness.sh` 的子命令与引擎交互，不直接拼任何引擎命令。harness.sh 的加载链：
+
+1. `PLATFORM=${PLATFORM:-codebuddy}`（脚本内默认，不落文件）
+2. `source scripts/platforms/<id>/platform.sh` → 提供该平台的全部默认值
+3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
+4. 执行子命令
+
+`info` 打印三行：`default=codebuddy`、`platform=<实际>`、`overrides=<命中的覆写变量名，逗号分隔或 none>`。`info` 与 `run` 都必须用 `command -v` 检查 `<ID>_BIN`，取不到时输出「未找到 CLI: <bin>，可设置 <ID>_BIN」并以退出码 2 结束，禁止 `exit 0` 假成功。
+
+## 八项能力 + result
+
+| 子命令 | 必须做的事 | 输出 |
+|---|---|---|
+| `info` | 检查 CLI，打印默认平台、实际平台、命中的覆写变量 | 三行文本 |
+| `run` | 按变量契约拼出一次非交互派发并启动；`--model` 可选，省略时整段去掉 `--model` 片段；`--dry-run` 只打印拼装命令 | 无（前台执行，由外层托管） |
+| `model` | 有 `<ID>_MODEL_PICKER` 则走 picker，否则输出 `<ID>_MODEL_FALLBACK` 兜底档 | 一行 `<档id> <倍率>` |
+| `session-file` | 输出该 session 的会话落盘文件绝对路径；`--project-root` 显式给根，默认 `git rev-parse --show-toplevel`，失败报错 | 一行路径 |
+| `ps` | 按 `<ID>_PROCESS_MATCH` 列出运行中的会话 | 文本 |
+| `kill` | 按 `<ID>_KILL_COMMAND` 终止指定会话 | 文本 |
+| `compact` | 说明自动压缩机制并退出 0 | 文本 |
+| `experience` | 本机经验沉淀：`add` 写一条、`info` 打印当前 sink 与落盘位置（见 [experience-contract.md](experience-contract.md)） | 文本 |
+| `result` | `--out <file> [--lines 20]`，只输出日志尾部 N 行 | 文本 |
+
+`run` 的必选参数：`--prompt-file` `--session` `--out` `--err`；可选：`--model` `--extra` `--dry-run`。任何子命令失败必须非 0 退出，并把原因写 stderr；无参数或未知子命令打印 usage 并退出码 1。
+
+## 变量契约
+
+默认值只在 `scripts/platforms/<id>/platform.sh` 里定义；`local/local-settings.conf` 只写与默认值不同的项。`<ID>` 为 `PLATFORM` 的大写形式（连字符转下划线）。
+
+| 变量 | 含义 |
+|---|---|
+| `PLATFORM` | 平台 id，对应 `scripts/platforms/<id>/` |
+| `<ID>_BIN` | CLI 命令名或可执行路径，`command -v` 校验 |
+| `<ID>_RUN_TEMPLATE` | 派发命令模板，占位符 `{bin}` `{model}` `{prompt}` `{session}` |
+| `<ID>_MODEL_PICKER` | 选档脚本路径（相对仓库根或绝对路径），可为空 |
+| `<ID>_MODEL_BLACKLIST` | 逗号分隔的排除档 id，非空时透传给 picker |
+| `<ID>_MODEL_FALLBACK` | 无 picker 时的兜底档 `<档id> <倍率>` |
+| `<ID>_PROCESS_MATCH` | `ps` 用的进程匹配串 |
+| `<ID>_KILL_COMMAND` | `kill` 命令模板，占位符 `{bin}` `{session}` |
+| `EXPERIENCE_SINK` | experience sink id，对应 `scripts/experience-sinks/<id>/` |
+
+占位符仅四个：`{bin}` `{model}` `{prompt}` `{session}`。不传 `--model` 时，`--model {model}`（或 `--model={model}`）整段省略，不留空参数。
+
+## 如何自接平台
+
+1. 新建 `scripts/platforms/<id>/platform.sh`，定义上表全部变量（小写连字符命名，不用缩写）。
+2. 需要自定义选档时，新建 `scripts/platforms/<id>/model-picker.sh`，输入 `<档id> <倍率>` 一行，支持 `--list` / `--exclude` / `--exclude-file`；把相对路径填进 `<ID>_MODEL_PICKER`。
+3. 用 `PLATFORM=<id> bash harness.sh info` 验证加载链；本机固定差异写 `local/local-settings.conf`（见 [local-settings.md](local-settings.md)），不改平台默认值文件。
+4. 所有脚本兼容 macOS bash 3.2：禁止关联数组、禁止 `${var,,}`，不出现内网地址、真实本机路径或真实 token。

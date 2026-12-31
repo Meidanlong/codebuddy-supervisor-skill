@@ -1,7 +1,4 @@
-# 本机凭证与系统文件，不进远程
-.env.local
-.env
-.env.*
+local/
 .DS_Store
 .cbs/
 .hns/
