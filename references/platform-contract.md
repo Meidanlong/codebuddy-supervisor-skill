@@ -28,7 +28,8 @@
 | `<ID>_MODEL_PICKER` | 选档脚本路径（相对仓库根或绝对路径），可为空 |
 | `<ID>_MODEL_BLACKLIST` | 逗号分隔的排除档 id |
 | `<ID>_MODEL_FALLBACK` | 无 picker 时的兜底档 `<档id> <倍率>` |
-| `<ID>_MODEL_LIMIT_TTL` | 限额 TTL 单一真相（默认 1800 秒），在 `local/local-settings.conf` 配置，picker 与 limit 都读它，不再依赖父进程 export；Router 读懂平台返回未给恢复时间时按它判到期时刻 |
+| `local/platforms/<id>/model-limit-ttl` | 限额 TTL 唯一来源：一行秒数，缺文件按 1800；picker 与 limit 读同一文件，不做配置项、不依赖父进程 export |
+| `local/platforms/<id>/model-limit.tsv` | 限额记录文件：一行 `<档id>\t<ts>[\t<until_epoch>]`，平台级 |
 | `<ID>_PROCESS_MATCH` | `ps` 用的进程匹配串 |
 | `<ID>_KILL_COMMAND` | 终止命令模板，占位符 `{bin}` `{session}` |
 | `EXPERIENCE_SINK` | 经验 sink id，对应 `local/experience-sinks/<id>/` |
@@ -45,7 +46,7 @@
 | `info` | 检查 CLI，打印 `default` / `platform` / `overrides` / `bin` | 四行文本 |
 | `run` | 按模板派发一次非交互任务；不传模型时整段省略模型参数 | 前台执行，stdout/stderr 进指定文件，写 `rc=` |
 | `model` | 优先走 picker，输出当前可用最低单价档；否则输出兜底档 | 一行 `<档id> <倍率>` |
-| `limit` | 记 / 查撞限额的档：`--model <档id> [--until <epoch>]` 写 `<档id>\t<ts>[\t<until_epoch>]`，`--list` 显示 `effective <剩余秒>s left` 或 `expired`；有 until 就按 until 判、无 until 按 ts+TTL 判，until 已过即恢复选档；到期自动恢复、仍限额就再记一次再取下一档。到期时刻由 Router 读懂返回内容后经 `--until` 传入，脚本一律不解析 429、不用正则匹配任何平台返回文本；blacklist 是静态剔除、与限额无关，可为空，禁止久置黑名单；落 `local/limited.tsv` | 文本 |
+| `limit` | 记 / 查撞限额的档：`--model <档id> [--until <epoch>]` 写 `<档id>\t<ts>[\t<until_epoch>]`，`--list` 显示 `effective <剩余秒>s left` 或 `expired`；有 until 就按 until 判、无 until 按 ts+TTL 判，until 已过即恢复选档；到期自动恢复、仍限额就再记一次再取下一档。到期时刻由 Router 读懂返回内容后经 `--until` 传入，脚本一律不解析 429、不用正则匹配任何平台返回文本；blacklist 是静态剔除、与限额无关，可为空，禁止久置黑名单；落 `local/platforms/<id>/model-limit.tsv` | 文本 |
 | `session-file` | 调 `platform_session_file` 输出会话文件绝对路径；不拼 `$PWD` | 一行路径 |
 | `ps` | 按 `<ID>_PROCESS_MATCH` 列出运行中的会话 | 文本 |
 | `kill` | 按 `<ID>_KILL_COMMAND` 终止指定会话 | 文本 |

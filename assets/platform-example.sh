@@ -9,7 +9,7 @@ PLATFORM="<id>"
 # <ID>_MODEL_PICKER="local/platforms/<id>/model-picker.sh"   # 可选；没有则留空并设置 FALLBACK
 # <ID>_MODEL_BLACKLIST=""
 # <ID>_MODEL_FALLBACK=""
-# <ID>_MODEL_LIMIT_TTL="${<ID>_MODEL_LIMIT_TTL:-1800}"
+# 限额 TTL 与记录都是平台目录内文件：model-limit-ttl（一行秒数）、model-limit.tsv
 # <ID>_PROCESS_MATCH="<进程匹配串>"
 # <ID>_KILL_COMMAND="<终止命令模板，含 {bin} {session}>"
 EXPERIENCE_SINK=local-files

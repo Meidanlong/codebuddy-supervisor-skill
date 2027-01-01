@@ -34,7 +34,7 @@ fi
 # shellcheck disable=SC1090
 source "$PLATFORM_SH"
 
-CONTRACT_VARS="PLATFORM ${PFX}_BIN ${PFX}_RUN_TEMPLATE ${PFX}_MODEL_PICKER ${PFX}_MODEL_BLACKLIST ${PFX}_MODEL_FALLBACK ${PFX}_MODEL_LIMIT_TTL ${PFX}_PROCESS_MATCH ${PFX}_KILL_COMMAND EXPERIENCE_SINK"
+CONTRACT_VARS="PLATFORM ${PFX}_BIN ${PFX}_RUN_TEMPLATE ${PFX}_MODEL_PICKER ${PFX}_MODEL_BLACKLIST ${PFX}_MODEL_FALLBACK ${PFX}_PROCESS_MATCH ${PFX}_KILL_COMMAND EXPERIENCE_SINK"
 
 snap_var() {
   eval "SNAP_$1=\"\${$1-}\""
@@ -208,15 +208,10 @@ h_model() {
       if [ -n "$blacklist" ] && [ "$has_exclude" -eq 0 ]; then
         margs=(--exclude "$blacklist" ${margs[@]+"${margs[@]}"})
       fi
-      local ttl_var="${PFX}_MODEL_LIMIT_TTL" limit_file_var="${PFX}_MODEL_LIMIT_FILE"
       local ttl_val limit_file_val
-      eval "ttl_val=\"\${$ttl_var-}\""
-      eval "limit_file_val=\"\${$limit_file_var-}\""
-      ttl_val="${ttl_val:-1800}"
-      [ -n "$limit_file_val" ] || limit_file_val="${CB_MODEL_LIMIT_FILE:-$ROOT/local/limited.tsv}"
-      eval "export $ttl_var=\"\$ttl_val\""
-      eval "export $limit_file_var=\"\$limit_file_val\""
-      eval "export MODEL_LIMIT_TTL=\"\$ttl_val\""
+      ttl_val="$(h_limit_ttl)" || return 2
+      limit_file_val="$(h_limit_path)"
+      export MODEL_LIMIT_TTL="$ttl_val"
       export MODEL_LIMIT_FILE="$limit_file_val"
       eval "export MODEL_BLACKLIST=\"\${$blacklist_var-}\""
       eval "export ${PFX}_BIN=\"\${${PFX}_BIN-}\""
@@ -234,6 +229,31 @@ h_model() {
   return 0
 }
 
+# 限额记录与 TTL 都是平台级：固定放在 local/platforms/<id>/ 内，同名不带平台头，各平台互不相干
+h_limit_dir() {
+  printf '%s\n' "$ROOT/local/platforms/${PLATFORM:-}"
+}
+
+# 限额 TTL（秒）：单一真相是 local/platforms/<id>/model-limit-ttl 首行数字，缺文件按 1800
+h_limit_ttl() {
+  local f ttl
+  f="$(h_limit_dir)/model-limit-ttl"
+  if [ ! -f "$f" ]; then
+    printf '1800\n'
+    return 0
+  fi
+  ttl="$(awk 'NF && $1 !~ /^#/ {print $1; exit}' "$f")"
+  case "$ttl" in
+    ''|*[!0-9]*) printf '%s 需为正整数秒（一行数字）\n' "$f" >&2; return 2 ;;
+  esac
+  printf '%s\n' "$ttl"
+}
+
+# 限额记录文件：local/platforms/<id>/model-limit.tsv
+h_limit_path() {
+  printf '%s\n' "$(h_limit_dir)/model-limit.tsv"
+}
+
 h_limit() {
   local model="" until="" do_list=0
   while [ $# -gt 0 ]; do
@@ -249,16 +269,10 @@ h_limit() {
       ''|*[!0-9]*) printf -- '--until 需为正整数 epoch 秒\n' >&2; return 2 ;;
     esac
   fi
-  local ttl_var="${PFX}_MODEL_LIMIT_TTL" ttl now limited
-  eval "ttl=\"\${$ttl_var-}\""
-  ttl="${ttl:-1800}"
-  case "$ttl" in
-    ''|*[!0-9]*) printf '%s 需为正整数秒\n' "$ttl_var" >&2; return 2 ;;
-  esac
+  local ttl now limited
+  ttl="$(h_limit_ttl)" || return 2
   now="$(date +%s)"
-  local limit_file_var="${PFX}_MODEL_LIMIT_FILE"
-  eval "limited=\"\${$limit_file_var-}\""
-  [ -n "${limited:-}" ] || limited="${CB_MODEL_LIMIT_FILE:-$ROOT/local/limited.tsv}"
+  limited="$(h_limit_path)"
 
   # 与 model-picker.sh 同一套判定：有 until 就 until 与 now 比；无 until 用 ts+TTL
   local limit_awk='
