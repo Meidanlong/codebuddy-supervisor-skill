@@ -224,12 +224,13 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 3. 若存在 `local/local-settings.conf` → source 覆盖同名变量
 4. 解析 CLI 路径并执行子命令
 
-**初始化（Agent 自主调研，不询问用户）**：**第一步先定 `PLATFORM`**——以该机既定用途为准（同一用户不同机器可以不同平台，例如一台用 codebuddy、一台用 Claude Code 走内网网关）；判断顺序是该机既有配置（`~/.claude/settings.json` 里的 `ANTHROPIC_BASE_URL`、shell 里的网关变量、已存在的工具配置目录），再才是 PATH。PATH 里能跑某个 CLI 不等于本机平台就是它，按这个错的平台建完全部交付物要推倒重来。平台定了**先读 `references/platforms/<id>.md`** 再动手，照它写平台实现；没有这份文件就按该 CLI 的 `--help` 自己调研，调研完按同一骨架回写成 `references/platforms/<id>.md`（只写命令规则，不写路径、网关、档位实值）。四件交付物缺一不可：
+**初始化（Agent 自主调研，不询问用户）**：**第一步先定 `PLATFORM`**——以该机既定用途为准（同一用户不同机器可以不同平台，例如一台用 codebuddy、一台用 Claude Code 走内网网关）；判断顺序是该机既有配置（`~/.claude/settings.json` 里的 `ANTHROPIC_BASE_URL`、shell 里的网关变量、已存在的工具配置目录），再才是 PATH。PATH 里能跑某个 CLI 不等于本机平台就是它，按这个错的平台建完全部交付物要推倒重来。平台定了**先读 `references/platforms/<id>.md`** 再动手，照它写平台实现；没有这份文件就按该 CLI 的 `--help` 自己调研，调研完按同一骨架回写成 `references/platforms/<id>.md`（只写命令规则，不写路径、网关、档位实值）。五件交付物缺一不可：
 
 1. `local/platforms/<id>/platform.sh`（照 `assets/platform-example.sh`）：全部变量；平台支持会话落盘/压缩时必须实现 `platform_session_file` / `platform_compact` 两个钩子——漏了对应子命令会降级或报「未实现钩子」。
 2. `local/platforms/<id>/model-picker.sh` 并把 `<ID>_MODEL_PICKER` 指到它；不写 picker 就必须设 `<ID>_MODEL_FALLBACK`，两头都空等于选档不可用。
 3. `local/experience-sinks/<id>/experience-sink.sh`（照 `assets/experience-sink-example.sh`）：不建则 `experience` 直接报错，这条最容易漏。
 4. `scripts/init-local-settings.sh --platform <id>` 写入 `local/local-settings.conf`（`PLATFORM` + `<ID>_BIN`）。
+5. `local/platforms/<id>/` 内两份限额文件：`model-limit-ttl`（一行秒数，不建就按 1800）与 `model-limit.tsv`（撞限额记录，可空，`limit` 首次记录自动建）。文件名不带平台头，每个平台各一份、互不相干，picker 与 limit 读同一份，不写进 `local-settings.conf`。
 
 验证不通过不算初始化完成，八项全过才算：`info`（`bin=` 为绝对路径）、`model`（出档）、`limit --list`、`experience info`、`session-file`、`compact`、`result`、一次真实短派发（返回预期内容且 `rc=0`）。探测失败或命令不可用就如实报告，不编造。
 

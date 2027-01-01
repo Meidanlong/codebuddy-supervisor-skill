@@ -305,7 +305,7 @@ function left(ts, until, now, ttl) {
 
   [ -n "$model" ] || { printf 'limit 缺少 --model <档id>，或加 --list 查看现有记录\n' >&2; return 1; }
 
-  mkdir -p "$ROOT/local" || return 1
+  mkdir -p "$(dirname "$limited")" || return 1
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/hns-limit.XXXXXX")" || return 1
   if [ -f "$limited" ]; then
