@@ -51,12 +51,14 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 4. **等待靠脚本、进度必须打屏**：用 `--final-only --timeout <min(剩余,290)>` 阻塞到终态 / 停滞 / 超时，禁止 `sleep` 空转、禁止拆成短轮询；脚本输出要抄进当轮回复正文，用户才看得见（见第 7 节）。
 5. **子 Worker 不直连 Router**：只向主 Worker 汇报，由主 Worker 统一写状态文件。
 6. **一次规划到底，不许留尾巴**：用户提出的要求必须先**整条枚举成步骤全集**，一次规划到"原始要求的每一项都有落地证据"，收尾的验证步、提交、推送、文档同步都要算进全集，不许做到一半就交付、不许把剩余项写成"下一轮再说"。唯一允许中停的情况是有必须用户拍板的决策点（口径冲突、破坏性操作、不可逆动作）：此时把其余步骤全部推完，只在那一个点上停，并一次说清停它的原因与代价。回复里出现"还剩 N 项没做"即视为本任务未完成，不得宣称已落地。
+7. **验收要完全验证**：验收不看"单测绿 / health UP / 接口 200"，只看一张逐条断言表——把用户原话拆成的每一条写成可执行命令，在真实数据与真实环境上跑出 PASS/FAIL，`must` 全绿才算通过。契约见 [references/verification-contract.md](references/verification-contract.md)，执行用 `scripts/verify-matrix.sh`。凡是带分支的规则（等级、配额、权限、计费、状态机、灰度）必须做数据级验证；抽样不算覆盖；`must` 不许降级成 `nice` 来放行；只在回复里说"已验证"而不附这张表，按未验证处理。
 
 ### 1.2 对外交付与禁止事项
 
 - Router 是唯一对外交付角色，只转述 Worker 已验收的结论；禁止伪造结果、禁止替 Worker 补写未验证的细节。
 - 方案未定稿不派大规模卡：重步骤的 `plan.md` 未审过前，只停在方案态，不许开工（见第 2 节、第 7 节）。
 - 完成判定按第 1.1 节第 6 条：拿用户原始要求逐条对表，每条都要指到已完成的步骤与证据；对不齐就是没做完，先说差什么、为什么差，不许用"已落地 X 条"的说法把残缺交付包装成阶段性成果。
+- 完成判定还要按第 1.1 节第 7 条：每条要求的证据必须是 `verify.tsv` 里对应的断言 + `verify.md` 里的 PASS 行。单测数量、接口状态码、部署成功的截图都不算证据；`must` 有失败就不得宣称完成。
 
 ## 2. 任务目录与文件
 
@@ -73,6 +75,9 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 | `plan.md` | 主 Worker | Router | 重步骤开工前的方案闸门：≤1 页，四段——要改哪些文件、改法思路、测试点、风险；重步骤开工先写、不写代码，Router 审过才 resume |
 | `handoff.md` | 主 Worker | 下一个 session | 给下一个 session 的交接（六段见第 4 节）；`state` 置 `success`/`failed` 前覆盖写，≤40 行 |
 | `ledger.tsv` | `scripts/ledger.sh` | Router | 全任务共用派发账本（8 列，见第 4 节）；`start` 派发后、`end` 收结果时各追加一行 |
+| `verify.tsv` | Router | Worker、`scripts/verify-matrix.sh` | 完全验证断言矩阵（TAB 四列：级别 / 断言 / 命令 / 期望，见 [references/verification-contract.md](references/verification-contract.md)）；完全验证步开工前写 |
+| `verify.md` | `scripts/verify-matrix.sh` | Router | 完全验证结果表；必须进 summary 事件的 `evidence.artifacts` |
+| `verify-logs/` | `scripts/verify-matrix.sh` | Router（仅 must 失败时读） | 失败条目原始输出，按序号命名，不整篇贴进 JSON |
 | `<skill>/local/limited.tsv` | Router 写，选档脚本读 | `bash harness.sh limit --model <档id> [--until <epoch>]` 记，`--list` 查 | 撞限额的档，一行 `<档id><TAB><ts>[<TAB><until_epoch>]`；有 until 按 until 判，无 until 按 ts+TTL 判，until 已过即恢复选档。账号级（不是项目级）；TTL 单一真相在 `local/local-settings.conf`，见第 6 节 |
 
 - `{task-id}` 由 Router 派发时生成：`$(date +%Y%m%d-%H%M%S)-{slug}`（如 `20261221-113500-fix-login`）。它是单次任务级的、每次唯一；`--session-id`（业务方向名）是跨任务复用的，两者别混。
@@ -322,6 +327,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 |---|---|---|---|---|
 | **实现步** | 单模块改动 + 相关自测 | ≤10 分钟 | **600** | 只跑与改动相关的单测或编译，控制在 1~2 分钟内；**禁全量测试、禁回归、禁 install_verify** |
 | **验证步 / 构建步 / 迁移步** | 全量测试 / 构建 / 迁移脚本 | ≤15 分钟 | **900** | 必须**独立一步、独立一张卡**；跑全量测试、回归、install_verify、构建或迁移 |
+| **完全验证步** | 逐条断言跑真实数据与真实环境（`scripts/verify-matrix.sh`） | ≤15 分钟 | **900** | 必须**独立一步、独立一张卡**，排在交付前；只执行 `verify.tsv` 里的断言并回报实况，禁止 Worker 自行增删断言、禁止只跑抽样、禁止与实现混在同一步 |
 
 只读扫描 / 找问题 / 小文档改动等轻步给 300 秒，同样不跑全量测试、构建或迁移。什么时候才拆验证步（满足任一才拆；小改中改不拆，避免每步都变成「实现+测试」）：① 实现预估超 15 分钟；② 全量测试或 install_verify 本身超 3 分钟；③ 跨模块多文件大改；④ 需要回归验证。验证步失败或超时，另开一个只修失败项的修复步（按实现步 600 秒，只跑相关单测），修复不塞回验证步；修完再独立开验证步复验。
 
@@ -342,7 +348,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | 1 | 用户 → Router | 收到原始需求，Router 原话完整保留 | — |
 | 2 | Router | 从原话轻量提取关键约束与必须覆盖的测试点，不重写需求 | 不改写需求 |
 | 3 | Router | 有关键歧义就向用户澄清，没有就往下走。澄清一次性问齐（问题 ≤3 个），非关键歧义按默认值走并在任务卡注明假设；平台、目录、命名、档位等已固化项一律不问 | 歧义澄清后才继续 |
-| 4 | Router | 切成有序步骤，一步一个可独立验收的产出，按依赖排先后；实现步预估 ≤10 分钟（600 秒），验证 / 构建 / 迁移步 ≤15 分钟（900 秒，必须独立一步、独立一张卡），只读扫描 / 小文档改动等轻步 300 秒（见第 9 节）；超了再切。步骤清单只在 Router 手里，不发给 Worker | 步骤清单不进 `progress.json` |
+| 4 | Router | 切成有序步骤，一步一个可独立验收的产出，按依赖排先后；实现步预估 ≤10 分钟（600 秒），验证 / 构建 / 迁移步 ≤15 分钟（900 秒，必须独立一步、独立一张卡），只读扫描 / 小文档改动等轻步 300 秒（见第 9 节）；超了再切。同时把用户原话逐条拆成断言全集写进本任务目录的 `verify.tsv`（一条需求至少一条断言，"每个/全部/各级"必须展开，带分支的规则要有数据级断言，见 [references/verification-contract.md](references/verification-contract.md)），并在步骤清单末尾排一个完全验证步。步骤清单只在 Router 手里，不发给 Worker | 步骤清单与断言矩阵都不进 `progress.json`；断言矩阵没成稿不开工 |
 | 5 | Router | 派发前按第 6 节实时选档（TTL 内的限额档由本机 `local/limited.tsv` 自动剔除），再按第 7 节建目录、记截止时刻 `DEADLINE`、`ledger.sh start` 记账、拼任务卡（含开工前置三句，见第 9 节）；任务描述写明「本次只做第 N 步：<内容>，本步超时 X 秒，不要动其它步骤」，后台启动，按第 7 节三拍打屏。产物：`prompt.md` | 没选档不派发，一次只派一步 |
 | 6 | 主 Worker | 重步骤（见第 9 节）先只写本任务目录的 `plan.md`（≤1 页、四段：要改哪些文件 / 改法思路 / 测试点 / 风险），**不写代码**；写一条 `phase` 事件后把 `state` 置 `waiting_for_clarification` 停住等审。轻步骤直接给方案 + 测试点清单 + 内部打算（单 / 多 session）+ 风险，只回结论，不贴代码不长篇解释。产物：`plan.md`（重步骤） | 重步骤不写代码，停住等审 |
 | 7 | Router | 重步骤读 `plan.md` 审（对照原话和步骤清单查偏离与漏项，测试点是否覆盖正常 / 异常 / 边界，并发边界是否合理）；同意就让 Worker resume。轻步骤按原流程审结论。两种都只指缺口不重新设计；同一问题最多往返一次，仍不一致交用户 | 审过才 resume；同一问题最多往返一次 |
@@ -353,9 +359,9 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | 12 | Router | `scripts/progress-poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout（口径见第 7 节）；累计到 `DEADLINE` 按第 10 节处置 | 单次 ≤290 秒 |
 | 13 | Router | 把这一轮拿到的事件按时间戳列成时间线写进当轮回复正文（用时、每步做了什么、结果），不重新总结、不改写原话；普通进度不读日志 | 拿到就必须打屏，不许静默接着调下一个工具 |
 | 14 | 主 Worker | 实现与相关自测：实现步只跑与改动相关的单测或编译（1~2 分钟内），禁全量测试；失败自行定位修复，关键结论继续写入 `progress.json` | 实现步禁全量测试 / 回归 / install_verify |
-| 15 | 主 Worker | 收尾本步：先覆盖写 `handoff.md`（≤40 行、固定六段，见第 4 节），再追加带 `evidence`（六个必填键齐全，见第 3 节与 [references/task-card.md](references/task-card.md)）的 summary 事件，`state` 置 `success` 或 `failed`，附日志路径 | 缺 evidence 按第 10 节打回 |
+| 15 | 主 Worker | 收尾本步：先覆盖写 `handoff.md`（≤40 行、固定六段，见第 4 节），再追加带 `evidence`（六个必填键齐全，见第 3 节与 [references/task-card.md](references/task-card.md)）的 summary 事件，`state` 置 `success` 或 `failed`，附日志路径；完全验证步的 `evidence.artifacts` 必带 `verify.md` 与失败日志目录 | 缺 evidence 按第 10 节打回；完全验证步没交 `verify.md` 视为没验 |
 | 16 | Router | 收结果：读到终态（或 `STALE` / `TIMEOUT`）判清成功、失败还是卡住，跑 `scripts/ledger.sh end --task "$TASK_ID" --result <success\|failed\|timeout> --note "<一句话>"` 记入账本（见第 4 节） | — |
-| 17 | Router | 验收本步：通过 → 继续派下一步；不通过 → 打回同一步，缺口一次说透；超时或停滞 → 让 Worker 缩小范围或再切细，不整任务重派；若本步是用户 skill 流程中的人审节点，先按第 11.1 节做加强审核，合格后再交用户确认并验证人审结果 | 全部步骤通过才算任务结束；人审节点未经加强审核不得交用户 |
+| 17 | Router | 验收本步：通过 → 继续派下一步；不通过 → 打回同一步，缺口一次说透；超时或停滞 → 让 Worker 缩小范围或再切细，不整任务重派；若本步是用户 skill 流程中的人审节点，先按第 11.1 节做加强审核，合格后再交用户确认并验证人审结果 | 全部步骤通过才算任务结束；交付前必须拿到 must 全绿的 `verify.md`（第 1.1 节第 7 条）；人审节点未经加强审核不得交用户 |
 | 18 | Router | 收尾：成功概括完成内容；失败说明失败点与日志路径；证据不足要求补证；需求歧义再澄清；停滞或事件矛盾读相关日志片段复核 | 正常通过不逐条核对测试 |
 
 ## 9. 步骤拆分与超时
@@ -382,6 +388,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 |---|---|---|---|---|
 | **实现步** | 单模块改动 + 相关自测 | ≤10 分钟 | **600** | 只跑与改动相关的单测或编译，控制在 1~2 分钟内；**禁全量测试、禁回归、禁 install_verify** |
 | **验证步 / 构建步 / 迁移步** | 全量测试 / 构建 / 迁移脚本 | ≤15 分钟 | **900** | 必须**独立一步、独立一张卡**；跑全量测试、回归、install_verify、构建或迁移 |
+| **完全验证步** | 逐条断言跑真实数据与真实环境（`scripts/verify-matrix.sh`） | ≤15 分钟 | **900** | 必须**独立一步、独立一张卡**，排在交付前；只执行 `verify.tsv` 里的断言并回报实况，禁止 Worker 自行增删断言、禁止只跑抽样、禁止与实现混在同一步 |
 
 只读扫描 / 找问题 / 小文档改动等轻步给 300 秒，同样不跑全量测试、构建或迁移。
 
@@ -413,6 +420,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | 用户说看不到进度 | Router | 先查是否漏抄 poll 输出（见第 7 节），补抄后继续 |
 | 某步超时 / 停滞 | Router | 读状态和 `bash harness.sh result --out <file> --lines 20` 定位，查上一跑是否还活着；还活着就延长一轮或 `bash harness.sh kill <id>`，确认停了才重派，动作仅缩小本步 / 再切细重派 / 判本步失败 |
 | 回执缺 evidence | Router | 打回同一步补字段（见第 3 节），不去读日志猜；同一问题最多往返一次 |
+| 完全验证 `must` 失败 | Router | 判该步不通过，按第 9 节开只修失败项的修复步；修完**整表复跑**，不只重跑失败那条；禁止把 `must` 改成 `nice` 或删断言来放行；确属口径本身要改，先找用户拍板再动矩阵 |
 | 某步验收不通过 | Router | 打回同一步，缺口一次说透；同一问题最多往返一次，仍不过交用户 |
 | 长时间无新事件 | Router | 输出 `STALE=` 后读状态判卡点 |
 | 事件矛盾 | Router | 读对应 `log_path` 复核 |
@@ -494,6 +502,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | `harness.sh` | 唯一入口（读取 `local` 平台适配 → `local/local-settings.conf` 覆盖 → 解析 CLI 路径 → 子命令分发）；`limit` 写本机限额记录 `local/limited.tsv`（`<档id>\t<ts>[\t<until_epoch>]`，TTL 单一真相在 `local/local-settings.conf`，不解析 429，到期时刻只由 Router 经 `--until` 传入） | `bash harness.sh info`；`bash harness.sh limit --model "$MODEL" [--until <epoch>]`；`bash harness.sh limit --list`；`bash harness.sh run --prompt-file "$DIR/prompt.md" --session "<业务方向名>" --out "$DIR/task.log" --err "$DIR/task.err"`；`bash harness.sh result --out <file> --lines 20` |
 | `scripts/progress-poll.sh` | 读 `progress.json`（单个文件或整个 `<项目根>/.harness-supervisor/state/` 目录）、捞未读事件并原子标已读、检测终态 | `scripts/progress-poll.sh --final-only --timeout 290 --stale 300`；`scripts/progress-poll.sh --file "<项目根>/.harness-supervisor/state/{task-id}/progress.json" --final-only --timeout 290` |
 | `scripts/ledger.sh` | 向 `<项目根>/.harness-supervisor/ledger.tsv` 追加派发阶段记录（8 列） | `scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"`；`scripts/ledger.sh end --task "$TASK_ID" --result success --note "第 N 步验收通过"` |
+| `scripts/verify-matrix.sh` | 完全验证：按 `verify.tsv` 逐条跑可执行断言（子串 / 正则 / 负向 `!` 三种期望），出 PASS/FAIL 表并落盘证据；`must` 全绿才退 0，有失败退 1，格式错退 2 | `bash scripts/verify-matrix.sh --matrix "$DIR/verify.tsv" --out "$DIR/verify.md" --logs "$DIR/verify-logs" [--only must] [--timeout-per 60]` |
 | `scripts/pre-commit-scan.sh` | 提交前敏感信息扫描（真实 token 形态 / 内网域名 / 绝对 home 路径），命中即停 | `scripts/pre-commit-scan.sh` |
 | `scripts/resolve-command.sh` | CLI 路径解析（本机配置路径 → nvm 最高版本 → PATH → 常见安装目录），找不到退 2 | `bash harness.sh info` 内部调用；也可单跑 `bash scripts/resolve-command.sh --name <CLI名>` |
 | `scripts/init-local-settings.sh` | 按初始化探测结果生成 `local/local-settings.conf` 初版（必须传 `--platform`，不预设平台），探测本机 CLI 路径写进 `<ID>_BIN`，可选写 `--experience-sink` | `bash scripts/init-local-settings.sh --platform <id> [--cli <命令名>] [--experience-sink <id>] [--force]` |

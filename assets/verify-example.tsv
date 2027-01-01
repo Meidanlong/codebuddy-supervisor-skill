@@ -1,0 +1,15 @@
+# 完全验证断言矩阵模板（TAB 分隔四列：级别 / 断言 / 命令 / 期望）
+# 复制到 <项目根>/.harness-supervisor/state/{task-id}/verify.tsv 后按本项目改写。
+# 期望写法：普通子串 | /扩展正则/ | !不该出现的串
+# 级别：must = 用户明确要求的，必须全绿；nice = 质量补充项，失败只列不拦。
+#
+# 下面这些行是示例，全部是占位命令，照抄不会通过；改成本项目真实命令再用。
+must	编译通过	mvn -pl pet,diary -am compile -q	BUILD SUCCESS
+must	相关单测通过	mvn -pl pet test -q	Tests run
+must	接口鉴权生效	curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/pet/profiles/1/interactions	401
+nice	接口不报 500	curl -s http://127.0.0.1:8080/pet/profiles/1/interactions	!500
+must	部署版本与提交一致	curl -s http://127.0.0.1:8080/actuator/info	/"git-sha":"<前7位>"/
+must	健康检查为 UP	curl -s http://127.0.0.1:8080/actuator/health	"status":"UP"
+# 带分支规则的写法：每个分支一条，用循环生成，别只写一条概括
+must	等级 1 只开喂食	curl -s -H "satoken: $TOKEN" http://127.0.0.1:8080/pet/profiles/1/interactions	/"level":1/
+must	等级 4 陪玩解锁	curl -s -H "satoken: $TOKEN" http://127.0.0.1:8080/pet/profiles/1/interactions	/"play":\{"ready":true/
