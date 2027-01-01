@@ -1,2 +1,3 @@
 local/
+.harness-supervisor/
 .DS_Store

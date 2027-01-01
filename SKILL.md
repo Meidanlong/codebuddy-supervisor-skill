@@ -71,7 +71,7 @@ description: 把本地编码任务交给当前 Harness 的 Worker 执行、Route
 | `plan.md` | 主 Worker | Router | 重步骤开工前的方案闸门：≤1 页，四段——要改哪些文件、改法思路、测试点、风险；重步骤开工先写、不写代码，Router 审过才 resume |
 | `handoff.md` | 主 Worker | 下一个 session | 给下一个 session 的交接（六段见第 4 节）；`state` 置 `success`/`failed` 前覆盖写，≤40 行 |
 | `ledger.tsv` | `scripts/ledger.sh` | Router | 全任务共用派发账本（8 列，见第 4 节）；`start` 派发后、`end` 收结果时各追加一行 |
-| `<skill>/local/limited.tsv` | Router 写，选档脚本读 | `bash harness.sh limit --model <档id>` 记，`--list` 查 | 撞 429 / 限额的档，一行 `<档id><TAB><epoch 秒>`。账号级（不是项目级）；TTL 内不选它，超过 TTL 自动恢复，见第 6 节 |
+| `<skill>/local/limited.tsv` | Router 写，选档脚本读 | `bash harness.sh limit --model <档id> [--until <epoch>]` 记，`--list` 查 | 撞限额的档，一行 `<档id><TAB><ts>[<TAB><until_epoch>]`；有 until 按 until 判，无 until 按 ts+TTL 判，until 已过即恢复选档。账号级（不是项目级）；TTL 单一真相在 `local/local-settings.conf`，见第 6 节 |
 
 - `{task-id}` 由 Router 派发时生成：`$(date +%Y%m%d-%H%M%S)-{slug}`（如 `20261221-113500-fix-login`）。它是单次任务级的、每次唯一；`--session-id`（业务方向名）是跨任务复用的，两者别混。
 - `--session-id` 由 Router 定：取业务方向名（如 `pet-video`），不带时间戳、不等于 `{task-id}`。复用还是新起也由 Router 定：打回同一步重跑 → 复用（Worker 要记得刚改了什么）；同方向连续步 → 复用（省重新读代码）；换到无关模块 → 换新名；历史过长不换名，按第 5 节判定。同一任务内不中途改名。
@@ -239,7 +239,7 @@ scripts/ledger.sh end   --task "$TASK_ID" --result success --note "第 N 步验�
 | `info` | 检查 CLI，打印 `default=none` `platform=` `overrides=` `bin=`（解析出的 CLI 绝对路径） | 四行 |
 | `run` | 按参数拼出一次非交互派发并启动，stdout/stderr 重定向到指定文件 | 无（前台执行，由外层 Bash `run_in_background: true` 托管） |
 | `model` | 输出当前可用的最低单价档 `<档id> <倍率>` | 一行 |
-| `limit` | 记 / 查撞限额的档：`--model <档id>` 记一条（带时间戳、同档覆盖、顺手清过期），`--list` 看剩余有效期 | 文本 |
+| `limit` | 记 / 查撞限额的档：`--model <档id> [--until <epoch>]` 记一条（不带 `--until` 写两列 `<档id><TAB><ts>`，带 `--until` 写三列 `<档id><TAB><ts><TAB><until_epoch>`；同档覆盖、顺手清过期但不截断已有三列），`--list` 每行显示 `effective <剩余秒>s left` 或 `expired` | 文本 |
 | `session-file` | 输出该 session 的会话落盘文件绝对路径 | 一行路径 |
 | `ps` | 列出运行中的会话 | 文本 |
 | `kill` | 终止指定会话 | 文本 |
@@ -260,13 +260,18 @@ bash harness.sh model --exclude <档id1>,<档id2>        # 临时剔除，可重
 bash harness.sh model --exclude-file <path>            # 从文件读剔除清单
 ```
 
-- 限额记录（带时间戳，过期自动恢复）：撞 429 / 限额只说明这一档「此刻」不可用，额度是时间性的，所以不许永久拉黑。某档撞限额后一律用子命令记一条，不要手拼文件、不要靠记忆传 `--exclude`：
-  `bash harness.sh limit --model "$MODEL"`（记 `<档id><TAB><epoch 秒>`，同档覆盖、顺手清过期）
+- 限额记录（带时间戳，到期自动恢复）：撞 429 / 限额只说明这一档「此刻」不可用，额度是时间性的，所以不许永久拉黑。限额的判定与记录按下面四条执行：
+  - 限额到期时刻由 Router 在上下文里读懂平台返回内容后判定，作为 --until <epoch> 传给 limit；脚本一律不解析 429、不用正则匹配任何平台返回文本——各平台返回格式不同，脚本化解析会误判。返回里给了恢复时间就用它当 until，没给就按 <ID>_MODEL_LIMIT_TTL（默认 1800 秒）。
+  - limited.tsv 记录格式改为 <档id>\t<ts>[\t<until_epoch>]：有 until 就按 until 判，无 until 按 ts+TTL 判；until 已过即恢复选档。TTL 单一真相在 local/local-settings.conf，picker 与 limit 都读它，不再依赖父进程 export。
+  - blacklist 是"没达到开发标准"的静态剔除，与限额无关，可为空；限额只用带时间戳的记录绕开，禁止久置黑名单。
+  - 对外汇报或写交接时，必须说明"到期自动恢复、仍限额就再记一次再取下一档"这个循环。
+  某档撞限额后一律用子命令记一条，不要手拼文件、不要靠记忆传 `--exclude`：
+  `bash harness.sh limit --model "$MODEL" --until <epoch>`（Router 读懂恢复时间时传 `--until` 写三列；没给恢复时间则不传 `--until`，写两列 `<档id><TAB><epoch 秒>`；同档覆盖、顺手清过期但不截断已有三列）
   记录落在**本机层** `<skill>/local/limited.tsv`（账号级，跨项目共用、gitignored），不是项目根：限流是账号级的，每个项目各存一份既不会共享也不会有人清理。
-  选档时自动读该文件，只剔除「时间戳在 `<ID>_MODEL_LIMIT_TTL` 内」的档（默认 1800 秒，可本机覆写）；超过 TTL 的记录、以及只有档 id 没有时间戳的老式记录，一律视为已过期、自动恢复参与选档，不需要任何人记得去清。`bash harness.sh limit --list` 可看每档剩余有效期。
+  选档时自动读该文件，有 until 就按 until 与 now 比，无 until 按 `<ID>_MODEL_LIMIT_TTL` 内剔除（默认 1800 秒，TTL 单一真相在 `local/local-settings.conf`）；until 已过、超过 TTL 的记录、以及只有档 id 没有时间戳的老式记录，一律视为已恢复、自动参与选档，不需要任何人记得去清。`bash harness.sh limit --list` 每行显示 `effective <剩余秒>s left` 或 `expired`，判定与选档同一套。
   若限额记录把候选全剔空，选档脚本忽略限额记录、按倍率重试（stderr 说明命中了哪些档），绝不因为限额卡死任务。
-- 取数：候选集、倍率与可用环境变量由本机平台适配实时探测（具体探测方式写在本机 `local/platforms/<id>/model-picker.sh`，不属于通用流程）。排序：先剔明确剔除（`--exclude` / `--exclude-file`）→ 再剔 TTL 内的限额记录 → 倍率升序 → 同倍率按 CLI 原顺序 → 读不到倍率的排最后。
-- 退出码：0 正常；1 取不到实时白名单（不回退缓存，直接停）；2 参数/CLI 错误；3 **明确剔除**后无可用档（不派发，问用户）。限额记录剔空不返回 3，而是忽略记录重试。
+- 取数：候选集、倍率与可用环境变量由本机平台适配实时探测（具体探测方式写在本机 `local/platforms/<id>/model-picker.sh`，不属于通用流程）。排序：先剔明确剔除（`--exclude` / `--exclude-file` / 静态 blacklist）→ 再剔 TTL / until 内的限额记录 → 倍率升序 → 同倍率按 CLI 原顺序 → 读不到倍率的排最后。
+- 退出码：0 正常；1 取不到实时白名单（不回退缓存，直接停）；2 参数/CLI 错误；3 **明确剔除**后无可用档（不派发，问用户）。限额记录剔空不返回 3，而是忽略记录重试。脚本不解析 429、不正则匹配任何平台返回文本，到期时刻只由 Router 经 `--until` 传入。
 - 接进派发：`MODEL_LINE="$(bash harness.sh model)"`，`$MODEL` / `$RATE` 取同一行的两列；派发打屏与记账见第 7 节、第 4 节。
 
 ### 6.3 兼容与新增
@@ -321,7 +326,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 - 秒数口径：任务描述里的「本步超时 X 秒」是本步墙钟上限，不是 `scripts/progress-poll.sh` 的单次 `--timeout`；单次 `--timeout` 取 `min(剩余本步超时, 290)`（Bash 工具上限 300 秒内最大值），多次阻塞累计到 `DEADLINE`。真长任务（视频生成、批量转码、镜像构建）拆成"提交任务 → 查结果"两步，第二步作为独立验证 / 构建步给 900 秒上限，超过则继续拆成多次查结果。
 - 标准等待：`scripts/progress-poll.sh --file "$DIR/progress.json" --final-only --timeout <min(剩余, 290)>`，阻塞到终态 / 停滞 / 该次 timeout，中途有事件也不返回、不标已读；Router 每步必须带 `--final-only`，禁止 `sleep` 空转与短轮询。
 - 返回码：`0` = 拿到事件或到达终态（`STATE=` 行，见第 3 节）；`2` = `TIMEOUT=秒`（同时带出期间所有事件）；`3` = `STALE=秒 state=...`（同样带事件）；`4` = `NO_TASK`（目录下没有任何任务）。`TIMEOUT` / `STALE` 先读 `progress.json`，用 `bash harness.sh result --out <file> --lines 20` 看日志尾部判卡点，再 `bash harness.sh ps` 查上一跑死没死：活着就延长一轮（最多再等一个超时周期）或 `bash harness.sh kill <id>`，确认停了才允许重派；已结束按 `task.done` 的 `rc=` 和 `bash harness.sh result --out <file> --lines 20` 的日志尾部定性。动作只有三种：缩小本步范围、本步再切细重派、本步判失败计入结论；不整任务重派，不原地死等。
-- **限流只在文本里、不在退出码**：模型限额 / 限流（429）只体现在任务文本输出里，不体现在退出码；Router 用 `bash harness.sh limit --model "$MODEL"` 记一条（带时间戳）后重跑选档（见第 6 节）。限额是时间性的：记一条只是「这一段时间先绕开它」，<ID>_MODEL_LIMIT_TTL 过后自动重试，不需要谁去解封。真到全部档都不可用，选档脚本会自动忽略限额记录再试一轮；仍取不到才停下告知用户。
+- **限流只在文本里、不在退出码**：模型限额 / 限流（429）只体现在任务文本输出里，不体现在退出码；Router 在上下文里读懂平台返回内容判定到期时刻（给了恢复时间就用作 `--until <epoch>`，没给就按 `<ID>_MODEL_LIMIT_TTL`，默认 1800 秒），用 `bash harness.sh limit --model "$MODEL" [--until <epoch>]` 记一条后重跑选档（见第 6 节）。脚本一律不解析 429、不用正则匹配任何平台返回文本。限额是时间性的：到期自动恢复、仍限额就再记一次再取下一档，直到取到可用档，不需要谁去解封，禁止久置 blacklist。真到全部档都不可用，选档脚本会自动忽略限额记录再试一轮；仍取不到才停下告知用户。
 - **禁止运行期热改脚本**：`<项目根>/.harness-supervisor/` 目录与 `scripts` 目录下的脚本、契约、模板，禁止在任务执行中间手改；要改就走分支提交再重新派发；正在跑的批次继续用派出时的版本。
 
 ### 7.4 任务卡与进度契约
@@ -402,7 +407,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 | 方案审核不通过 | Router → Worker | 指具体缺口，主 Worker 修订；同一问题最多往返一次，仍不一致交用户 |
 | Worker 未出 plan.md 就改代码 | Router | 立即叫停，要求先补 `plan.md` 并停住等审；补审前不许继续改 |
 | 测试失败 | Worker | 自行定位修复；Router 只在最终或反复失败时读日志片段复核 |
-| 模型限额 / 限流（429） | Router | `bash harness.sh limit --model "$MODEL"` 记一条（带时间戳）后重跑选档（见第 6 节）；TTL 过后自动恢复，不必人工清理；全部档都不可用时才停下告知用户 |
+| 模型限额 / 限流（429） | Router | Router 读懂返回内容判定到期时刻，用 `bash harness.sh limit --model "$MODEL" [--until <epoch>]` 记一条（有恢复时间写三列，没给按 `<ID>_MODEL_LIMIT_TTL` 写两列）后重跑选档（见第 6 节）；脚本不解析 429、不正则匹配平台返回文本；到期自动恢复、仍限额就再记一次再取下一档，不必人工清理，禁止久置 blacklist；全部档都不可用时才停下告知用户 |
 | 用户说看不到进度 | Router | 先查是否漏抄 poll 输出（见第 7 节），补抄后继续 |
 | 某步超时 / 停滞 | Router | 读状态和 `bash harness.sh result --out <file> --lines 20` 定位，查上一跑是否还活着；还活着就延长一轮或 `bash harness.sh kill <id>`，确认停了才重派，动作仅缩小本步 / 再切细重派 / 判本步失败 |
 | 回执缺 evidence | Router | 打回同一步补字段（见第 3 节），不去读日志猜；同一问题最多往返一次 |
@@ -484,7 +489,7 @@ bash harness.sh run --prompt-file "$DIR/prompt.md" --model "$MODEL" \
 
 | 脚本 | 用途 | 调用形态 |
 |---|---|---|
-| `harness.sh` | 唯一入口（读取 `local` 平台适配 → `local/local-settings.conf` 覆盖 → 解析 CLI 路径 → 子命令分发）；`limit` 写本机限额记录 `local/limited.tsv` | `bash harness.sh info`；`bash harness.sh limit --model "$MODEL"`；`bash harness.sh limit --list`；`bash harness.sh run --prompt-file "$DIR/prompt.md" --session "<业务方向名>" --out "$DIR/task.log" --err "$DIR/task.err"`；`bash harness.sh result --out <file> --lines 20` |
+| `harness.sh` | 唯一入口（读取 `local` 平台适配 → `local/local-settings.conf` 覆盖 → 解析 CLI 路径 → 子命令分发）；`limit` 写本机限额记录 `local/limited.tsv`（`<档id>\t<ts>[\t<until_epoch>]`，TTL 单一真相在 `local/local-settings.conf`，不解析 429，到期时刻只由 Router 经 `--until` 传入） | `bash harness.sh info`；`bash harness.sh limit --model "$MODEL" [--until <epoch>]`；`bash harness.sh limit --list`；`bash harness.sh run --prompt-file "$DIR/prompt.md" --session "<业务方向名>" --out "$DIR/task.log" --err "$DIR/task.err"`；`bash harness.sh result --out <file> --lines 20` |
 | `scripts/progress-poll.sh` | 读 `progress.json`（单个文件或整个 `<项目根>/.harness-supervisor/state/` 目录）、捞未读事件并原子标已读、检测终态 | `scripts/progress-poll.sh --final-only --timeout 290 --stale 300`；`scripts/progress-poll.sh --file "<项目根>/.harness-supervisor/state/{task-id}/progress.json" --final-only --timeout 290` |
 | `scripts/ledger.sh` | 向 `<项目根>/.harness-supervisor/ledger.tsv` 追加派发阶段记录（8 列） | `scripts/ledger.sh start --task "$TASK_ID" --model "$MODEL" --rate "$RATE" --session "{业务方向名}"`；`scripts/ledger.sh end --task "$TASK_ID" --result success --note "第 N 步验收通过"` |
 | `scripts/pre-commit-scan.sh` | 提交前敏感信息扫描（真实 token 形态 / 内网域名 / 绝对 home 路径），命中即停 | `scripts/pre-commit-scan.sh` |

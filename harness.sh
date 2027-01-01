@@ -85,7 +85,7 @@ usage() {
   info          打印 default / platform / overrides / bin 四行（bin 为本机解析出的 CLI 绝对路径）
   run           拼装并派发一次非交互任务（--prompt-file --session --out --err [--model] [--extra] [--dry-run]）
   model         输出当前可用最低单价档（有 picker 走 picker，否则兜底档）
-  limit         记 / 查限额档：--model <档id> 记一条（带时间戳），--list 看有效期
+  limit         记 / 查限额档：--model <档id> [--until <epoch>] 记一条，--list 看有效期
   session-file  输出会话落盘文件绝对路径（--session <id> [--project-root <path>]）
   ps            列出运行中的会话
   kill          终止指定会话 <id>
@@ -208,6 +208,17 @@ h_model() {
       if [ -n "$blacklist" ] && [ "$has_exclude" -eq 0 ]; then
         margs=(--exclude "$blacklist" ${margs[@]+"${margs[@]}"})
       fi
+      local ttl_var="${PFX}_MODEL_LIMIT_TTL" limit_file_var="${PFX}_MODEL_LIMIT_FILE"
+      local ttl_val limit_file_val
+      eval "ttl_val=\"\${$ttl_var-}\""
+      eval "limit_file_val=\"\${$limit_file_var-}\""
+      ttl_val="${ttl_val:-1800}"
+      [ -n "$limit_file_val" ] || limit_file_val="${CB_MODEL_LIMIT_FILE:-$ROOT/local/limited.tsv}"
+      eval "export $ttl_var=\"\$ttl_val\""
+      eval "export $limit_file_var=\"\$limit_file_val\""
+      eval "export MODEL_LIMIT_TTL=\"\$ttl_val\""
+      export MODEL_LIMIT_FILE="$limit_file_val"
+      eval "export MODEL_BLACKLIST=\"\${$blacklist_var-}\""
       eval "export ${PFX}_BIN=\"\${${PFX}_BIN-}\""
       eval "export ${PFX}_MODEL_FALLBACK=\"\${${PFX}_MODEL_FALLBACK-}\""
       HNS_REPO_ROOT="$ROOT" bash "$picker" "${margs[@]+"${margs[@]}"}"
@@ -224,14 +235,20 @@ h_model() {
 }
 
 h_limit() {
-  local model="" do_list=0
+  local model="" until="" do_list=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --model) model="${2:-}"; shift 2 ;;
+      --until) until="${2:-}"; shift 2 ;;
       --list)  do_list=1; shift ;;
       *) printf '未知参数: %s\n' "$1" >&2; return 1 ;;
     esac
   done
+  if [ -n "$until" ]; then
+    case "$until" in
+      ''|*[!0-9]*) printf -- '--until 需为正整数 epoch 秒\n' >&2; return 2 ;;
+    esac
+  fi
   local ttl_var="${PFX}_MODEL_LIMIT_TTL" ttl now limited
   eval "ttl=\"\${$ttl_var-}\""
   ttl="${ttl:-1800}"
@@ -243,18 +260,31 @@ h_limit() {
   eval "limited=\"\${$limit_file_var-}\""
   [ -n "${limited:-}" ] || limited="${CB_MODEL_LIMIT_FILE:-$ROOT/local/limited.tsv}"
 
+  # 与 model-picker.sh 同一套判定：有 until 就 until 与 now 比；无 until 用 ts+TTL
+  local limit_awk='
+function n(v) { return (v == "" ? 0 : v + 0) }
+function eff(ts, until, now, ttl) {
+  if (until > 0) return until > now
+  return ts > 0 && (now - ts) < ttl
+}
+function left(ts, until, now, ttl) {
+  if (until > 0) return until - now
+  return ttl - (now - ts)
+}
+'
+
   if [ "$do_list" -eq 1 ]; then
     if [ ! -f "$limited" ]; then
       printf '无限额记录: %s\n' "$limited"
       return 0
     fi
-    awk -F'\t' -v now="$now" -v ttl="$ttl" '
+    awk -F'\t' -v now="$now" -v ttl="$ttl" "$limit_awk"'
       /^[[:space:]]*#/ { print $0; next }
       NF == 0 { next }
       {
-        ts = ($2 == "" ? 0 : $2 + 0)
-        if (ts > 0 && now - ts < ttl) printf "%s\teffective %ds left\n", $1, ttl - (now - ts)
-        else printf "%s\texpired（下次选档自动恢复）\n", $1
+        ts = n($2); until = n($3)
+        if (eff(ts, until, now, ttl)) printf "%s\teffective %ds left\n", $1, left(ts, until, now, ttl)
+        else printf "%s\texpired\n", $1
       }' "$limited"
     return 0
   fi
@@ -265,20 +295,26 @@ h_limit() {
   local tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/hns-limit.XXXXXX")" || return 1
   if [ -f "$limited" ]; then
-    awk -F'\t' -v id="$model" -v now="$now" -v ttl="$ttl" '
+    awk -F'\t' -v id="$model" -v now="$now" -v ttl="$ttl" "$limit_awk"'
       /^[[:space:]]*#/ { print $0; next }
       NF == 0 { next }
       {
-        ts = ($2 == "" ? 0 : $2 + 0)
+        ts = n($2); until = n($3)
         if ($1 == id) next
-        if (ts > 0 && now - ts < ttl) print $1 "\t" $2
+        if (eff(ts, until, now, ttl)) print $0
       }' "$limited" > "$tmp" || { rm -f "$tmp"; return 1; }
   else
     : > "$tmp" || return 1
   fi
-  printf '%s\t%s\n' "$model" "$now" >> "$tmp" || { rm -f "$tmp"; return 1; }
-  mv "$tmp" "$limited" || return 1
-  printf 'recorded %s\t%s（TTL %ss 内不选它，过期自动恢复）\n' "$model" "$now" "$ttl"
+  if [ -n "$until" ]; then
+    printf '%s\t%s\t%s\n' "$model" "$now" "$until" >> "$tmp" || { rm -f "$tmp"; return 1; }
+    mv "$tmp" "$limited" || return 1
+    printf 'recorded %s\t%s\t%s（--until %ss 到期自动恢复）\n' "$model" "$now" "$until" "$until"
+  else
+    printf '%s\t%s\n' "$model" "$now" >> "$tmp" || { rm -f "$tmp"; return 1; }
+    mv "$tmp" "$limited" || return 1
+    printf 'recorded %s\t%s（TTL %ss 内不选它，过期自动恢复）\n' "$model" "$now" "$ttl"
+  fi
 }
 
 h_session_file() {

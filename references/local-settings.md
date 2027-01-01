@@ -5,14 +5,14 @@
 - `local/local-settings.conf`：本机选择与覆写
 - `local/platforms/<id>/`：所选 harness 的平台适配、选档脚本与辅助脚本
 - `local/experience-sinks/<id>/`：经验存储实现
-- `local/experience/`：经验数据；`local/limited.tsv`：限额记录；其他运行日志与缓存
+- `local/experience/`：经验数据；`local/limited.tsv`：限额记录（`<档id>\t<ts>[\t<until_epoch>]`，有 until 按 until 判、无 until 按 ts+TTL 判、until 已过即恢复选档；到期时刻由 Router 读懂返回后经 `--until <epoch>` 传入，脚本不解析 429、不正则匹配平台返回文本；到期自动恢复、仍限额就再记一次再取下一档）；其他运行日志与缓存
 
 模板见 [assets/local-settings.template.conf](../assets/local-settings.template.conf) 与 [assets/platform-example.sh](../assets/platform-example.sh)。初始化由 Agent 探测本机 harness 和命令后生成并写入，不预设平台、不询问用户。
 
 ## local-settings.conf 能写什么
 
 - `PLATFORM`（必填，对应 `local/platforms/<id>/platform.sh`；写定后为本机长期默认，只有用户明确要求换平台才改）
-- 平台变量：`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_MODEL_LIMIT_TTL`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`（`<ID>` 为平台 id 大写、连字符转下划线）
+- 平台变量：`<ID>_BIN`、`<ID>_RUN_TEMPLATE`、`<ID>_MODEL_PICKER`、`<ID>_MODEL_BLACKLIST`、`<ID>_MODEL_FALLBACK`、`<ID>_MODEL_LIMIT_TTL`、`<ID>_PROCESS_MATCH`、`<ID>_KILL_COMMAND`（`<ID>` 为平台 id 大写、连字符转下划线）。`<ID>_MODEL_LIMIT_TTL` 是限额 TTL 单一真相（默认 1800 秒），picker 与 limit 都读它、不再依赖父进程 export；`<ID>_MODEL_BLACKLIST` 是"没达到开发标准"的静态剔除，与限额无关，可为空，禁止久置黑名单
 - `EXPERIENCE_SINK`（对应 `local/experience-sinks/<id>/`）
 
 只写与平台适配默认值不同的项。模板里所有行默认注释。
